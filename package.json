@@ -1,0 +1,27 @@
+{
+  "name": "openroads3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Original endless 3D driving simulator built with TypeScript, Three.js, Rapier 3D, Vite, and PWA",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.14.0",
+    "@supabase/supabase-js": "2.121.0",
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vite-plugin-pwa": "^0.21.1",
+    "vitest": "^3.0.5"
+  }
+}
