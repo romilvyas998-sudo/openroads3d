@@ -2,6 +2,21 @@ import * as THREE from 'three';
 import type { ProceduralTextureSet } from '@/rendering/ProceduralTextures';
 import type { VehicleController } from './VehicleController';
 import type { VehicleSpec } from './VehicleSpec';
+import {
+  VEHICLE_GLB_MODELS,
+  loadGlbCarModel,
+  type GlbWheelRig,
+} from './GlbCarLoader';
+import {
+  NEON_BLOOM_LAYER,
+  createNeonUnderglowRig,
+  resolveNeonColor,
+  type NeonUnderglowRig,
+} from '@/rendering/NeonUnderglow';
+import {
+  createBodySuspensionState,
+  stepBodySuspension,
+} from './BodySuspension';
 
 interface WheelVisual {
   steerPivot: THREE.Group;
@@ -46,7 +61,21 @@ export class VehicleRig {
   private windshieldMesh!: THREE.Mesh;
   private headlightL!: THREE.SpotLight;
   private headlightR!: THREE.SpotLight;
+  private headlightBloomL!: THREE.Mesh;
+  private headlightBloomR!: THREE.Mesh;
+  private headlightBloomEnabled = true;
+  private brakeLightGlow!: THREE.PointLight;
   private contactShadow!: THREE.Mesh;
+  private underglow: NeonUnderglowRig | null = null;
+  private bodySuspension = createBodySuspensionState();
+  private isSuvSpec = false;
+  private proceduralShellGroup = new THREE.Group();
+  private glbGroup: THREE.Group | null = null;
+  private glbWheels: GlbWheelRig[] = [];
+  private readonly wheelSpinScratch = new THREE.Quaternion();
+  private glbActive = false;
+  private glbLoadToken = 0;
+  private inCockpitView = false;
   private readonly trackedGeos: THREE.BufferGeometry[] = [];
   private readonly trackedMats: THREE.Material[] = [];
 
@@ -78,6 +107,8 @@ export class VehicleRig {
   private build(spec: VehicleSpec): void {
     const isSuv = spec.id === 'overland_suv';
     const isEv = spec.id === 'ev_sedan';
+    this.isSuvSpec = isSuv;
+    this.bodySuspension = createBodySuspensionState();
     const bodyW = spec.chassisHalfExtents.x * 2.02;
     const bodyL = spec.chassisHalfExtents.z * 2.0;
     const cabinH = isSuv ? 0.62 : isEv ? 0.46 : 0.44;
@@ -302,6 +333,12 @@ export class VehicleRig {
       this.bodyGroup.add(hl);
     }
 
+    // Real red brake light pool illuminating the wet asphalt behind the car while braking
+    this.brakeLightGlow = new THREE.PointLight(0xff1a22, 2.2, 11.5, 2.0);
+    this.brakeLightGlow.position.set(0, isSuv ? 0.56 : 0.42, -bodyL * 0.58);
+    this.brakeLightGlow.castShadow = false;
+    this.bodyGroup.add(this.brakeLightGlow);
+
     // LED taillight bar + reverse accents
     const tailBar = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(bodyW * 0.86, 0.09, 0.08)), this.brakeLightMat);
     tailBar.position.set(0, isSuv ? 0.56 : 0.42, -bodyL * 0.495);
@@ -339,17 +376,38 @@ export class VehicleRig {
     this.headlightL.target.position.set(0.45, -0.8, 28);
     this.bodyGroup.add(this.headlightL, this.headlightL.target);
 
+    // Headlight lens bloom discs: feathered radial gradient tucked flush inside headlight housings
+    const hlBloomGeo = this.trackGeo(new THREE.CircleGeometry(0.16, 16));
+    const hlBloomMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: this.textures.contactShadowMap ? this.createSoftHaloTexture() : undefined,
+        color: new THREE.Color(0xfff4d8).multiplyScalar(1.05),
+        transparent: true,
+        opacity: 0.48,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    this.headlightBloomL = new THREE.Mesh(hlBloomGeo, hlBloomMat);
+    this.headlightBloomL.position.set(0.64, isSuv ? 0.48 : 0.36, bodyL * 0.44);
+    this.headlightBloomL.layers.set(NEON_BLOOM_LAYER);
+    this.headlightBloomR = new THREE.Mesh(hlBloomGeo, hlBloomMat);
+    this.headlightBloomR.position.set(-0.64, isSuv ? 0.48 : 0.36, bodyL * 0.44);
+    this.headlightBloomR.layers.set(NEON_BLOOM_LAYER);
+    this.bodyGroup.add(this.headlightBloomL, this.headlightBloomR);
+
     this.headlightR = new THREE.SpotLight(0xfff4dd, 0, 110, Math.PI * 0.23, 0.55, 1.35);
     this.headlightR.position.set(-0.66, isSuv ? 0.52 : 0.42, bodyL * 0.5);
     this.headlightR.target.position.set(-0.45, -0.8, 28);
     this.bodyGroup.add(this.headlightR, this.headlightR.target);
 
-    // Zero-shadow soft additive headlight cones (non-overlapping, subtle atmospheric haze)
+    // Soft atmospheric additive headlight haze cones (feathered fade, zero hard polygonal edges!)
     this.beamMat = this.trackMat(
       new THREE.MeshBasicMaterial({
+        map: this.createBeamFadeTexture(),
         color: 0xfff3d4,
         transparent: true,
-        opacity: 0.04,
+        opacity: 0.028,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.FrontSide,
@@ -415,9 +473,79 @@ export class VehicleRig {
       ),
     );
     this.scene.add(this.contactShadow);
+
+    // Attach car-matched neon underglow kit (LED tubes on bloom layer + 2m wet-reflective spill + PointLight)
+    this.underglow = createNeonUnderglowRig(
+      resolveNeonColor(spec.bodyColor),
+      bodyW,
+      bodyL,
+      isSuv ? -0.68 : -0.54,
+      true,
+    );
+    this.bodyGroup.add(this.underglow.group);
+
+    // Mount all procedural body parts under a switchable shell so a loaded .glb can cleanly replace them
+    // while keeping SpotLights, additive beams, door pivot, steering wheel & neon underglow functional!
+    this.proceduralShellGroup = new THREE.Group();
+    const keepVisible = new Set<THREE.Object3D>([
+      this.headlightL,
+      this.headlightL.target,
+      this.headlightR,
+      this.headlightR.target,
+      this.headlightBloomL,
+      this.headlightBloomR,
+      this.beamL,
+      this.beamR,
+      this.brakeLightGlow,
+      this.driverDoorPivot,
+      this.steeringWheelMesh,
+      this.underglow.group,
+    ]);
+    const toMove = this.bodyGroup.children.filter((ch) => !keepVisible.has(ch));
+    for (const ch of toMove) {
+      this.bodyGroup.remove(ch);
+      this.proceduralShellGroup.add(ch);
+    }
+    this.bodyGroup.add(this.proceduralShellGroup);
+
+    // Asynchronously load custom .glb car model if mapped in VEHICLE_GLB_MODELS (Corvette / Supra / Jeep)
+    this.glbActive = false;
+    this.glbWheels = [];
+    this.glbGroup = null;
+    const glbCfg = VEHICLE_GLB_MODELS[spec.id];
+    const token = ++this.glbLoadToken;
+    if (glbCfg && typeof window !== 'undefined') {
+      void loadGlbCarModel(glbCfg)
+        .then((loaded) => {
+          if (token !== this.glbLoadToken) return;
+          // Ground tires cleanly relative to chassis physics origin
+          loaded.group.position.y = isSuv ? -0.68 : -0.54;
+          loaded.group.visible = !this.inCockpitView;
+          this.bodyGroup.add(loaded.group);
+          this.glbGroup = loaded.group;
+          this.glbWheels = loaded.wheels;
+          this.glbActive = true;
+          this.proceduralShellGroup.visible = false;
+          this.driverDoorPivot.visible = false;
+          this.steeringWheelMesh.visible = this.inCockpitView;
+          for (const wv of this.wheelVisuals) {
+            wv.steerPivot.visible = false;
+          }
+        })
+        .catch((err) => {
+          console.warn(`[OpenRoads3D] Could not load GLB model "${glbCfg.url}". Using procedural car.`, err);
+        });
+    }
   }
 
   public setCockpitView(inCockpit: boolean): void {
+    this.inCockpitView = inCockpit;
+    if (this.glbGroup) {
+      this.glbGroup.visible = !inCockpit;
+    }
+    // In cockpit view with a GLB car, reveal the procedural hood + dashboard + cluster (roof/cabin stay hidden!)
+    this.proceduralShellGroup.visible = !this.glbActive || inCockpit;
+    this.steeringWheelMesh.visible = !this.glbActive || inCockpit;
     // Keep view crystal clear from driver's seat without tinted cabin box blocking sightlines
     this.cabinMesh.visible = !inCockpit;
     this.windshieldMesh.visible = !inCockpit;
@@ -436,6 +564,10 @@ export class VehicleRig {
     this.splitterMesh.position.z = this.baseBodyL * 0.48 - front * 0.34;
     this.splitterMesh.rotation.z = (right - left) * 0.08;
 
+    if (this.glbGroup) {
+      this.glbGroup.rotation.z = (left - right) * 0.04;
+      this.glbGroup.rotation.x = (rear - front) * 0.03;
+    }
     // Crumpled rear deck & pushed-in diffuser
     this.rearDeckMesh.position.y = this.baseRearDeckY + rear * 0.06;
     this.rearDeckMesh.scale.z = 1 - rear * 0.16;
@@ -451,11 +583,16 @@ export class VehicleRig {
     }
   }
 
+  public setHeadlightBloomEnabled(enabled: boolean): void {
+    this.headlightBloomEnabled = enabled;
+  }
+
   public setWeatherFinish(wetness: number, snowCover: number, beamsAllowed: boolean): void {
     this.beamsAllowed = beamsAllowed;
     // Wet rain lowers clearcoat roughness for crisp specular beads; frost slightly dulls it
     this.paintMat.clearcoatRoughness = Math.max(0.03, 0.08 - wetness * 0.05 + snowCover * 0.28);
     this.paintMat.roughness = Math.max(0.14, 0.24 - wetness * 0.08 + snowCover * 0.22);
+    this.underglow?.setWetness(wetness);
   }
 
   public sync(
@@ -464,6 +601,9 @@ export class VehicleRig {
     headlightsMode: 0 | 1 | 2,
     isBraking: boolean,
     isReversing: boolean,
+    dt = 1 / 60,
+    throttle = 0,
+    brake = isBraking ? 1 : 0,
   ): void {
     this.qPrev.set(controller.prevQuat.x, controller.prevQuat.y, controller.prevQuat.z, controller.prevQuat.w);
     this.qCurr.set(controller.currQuat.x, controller.currQuat.y, controller.currQuat.z, controller.currQuat.w);
@@ -473,6 +613,20 @@ export class VehicleRig {
       controller.prevPos.z + (controller.currPos.z - controller.prevPos.z) * alpha,
     );
     this.root.quaternion.slerpQuaternions(this.qPrev, this.qCurr, alpha);
+
+    // Sprung body suspension: wheels stay planted on the road while body rolls, pitches & bounces!
+    const susp = stepBodySuspension(
+      this.bodySuspension,
+      dt,
+      controller.forwardSpeedMs,
+      controller.steerAngle,
+      throttle,
+      brake,
+      isBraking,
+      this.isSuvSpec,
+    );
+    this.bodyGroup.position.set(0, susp.heave, 0);
+    this.bodyGroup.rotation.set(susp.pitch, 0, susp.roll);
 
     // Steering wheel rotates accurately with Ackermann steering angle
     this.steeringWheelMesh.rotation.z = -controller.steerAngle * 3.8;
@@ -485,14 +639,23 @@ export class VehicleRig {
     );
     this.contactShadow.rotation.set(0, eulerY, 0);
 
-    // Sync 4 independent wheel visuals
+    // Sync 4 independent wheel visuals (or GLB wheel nodes when a custom .glb is active)
     for (let i = 0; i < this.wheelVisuals.length; i++) {
       const wr = controller.wheels[i];
       const wv = this.wheelVisuals[i];
+      wv.steerPivot.visible = !this.glbActive;
       wv.steerPivot.position.set(wr.worldPosX, wr.worldPosY, wr.worldPosZ);
       wv.steerPivot.quaternion.copy(this.root.quaternion);
       wv.steerPivot.rotateY(wr.steerAngle);
       wv.spinGroup.rotation.x = wr.spinAngle;
+    }
+    if (this.glbActive && this.glbWheels.length > 0 && controller.wheels[0]) {
+      const spinAngle = controller.wheels[0].spinAngle;
+      for (let i = 0; i < this.glbWheels.length; i++) {
+        const w = this.glbWheels[i];
+        this.wheelSpinScratch.setFromAxisAngle(w.localSpinAxis, spinAngle);
+        w.node.quaternion.copy(w.baseQuat).multiply(this.wheelSpinScratch);
+      }
     }
 
     // Reactive lights (dim/broken after severe front or rear crashes!)
@@ -503,18 +666,86 @@ export class VehicleRig {
     this.headlightR.distance = headlightsMode === 2 ? 140 : 95;
     this.headlightMat.emissiveIntensity = this.frontLightsBroken ? 0.05 : headlightsMode === 2 ? 3.2 : headlightsMode === 1 ? 2.1 : 0.35;
 
-    const showBeams = this.beamsAllowed && headlightsMode > 0 && !this.frontLightsBroken;
+    const showBeams = this.beamsAllowed && headlightsMode > 0 && !this.frontLightsBroken && !this.inCockpitView;
     this.beamL.visible = showBeams;
     this.beamR.visible = showBeams;
+    const showHlBloom = this.headlightBloomEnabled && headlightsMode > 0 && !this.frontLightsBroken && !this.inCockpitView;
+    if (this.headlightBloomL && this.headlightBloomR) {
+      this.headlightBloomL.visible = showHlBloom;
+      this.headlightBloomR.visible = showHlBloom;
+    }
     if (showBeams) {
-      this.beamMat.opacity = headlightsMode === 2 ? 0.065 : 0.038;
+      this.beamMat.opacity = headlightsMode === 2 ? 0.036 : 0.022;
     }
 
-    this.brakeLightMat.emissiveIntensity = this.rearLightsBroken ? 0.08 : isBraking ? 3.4 : headlightsMode > 0 ? 1.15 : 0.25;
+    this.brakeLightMat.emissiveIntensity = this.rearLightsBroken
+      ? 0.08
+      : isBraking
+        ? 6.8
+        : headlightsMode > 0
+          ? 1.25
+          : 0.25;
+    if (this.brakeLightGlow) {
+      this.brakeLightGlow.intensity = this.rearLightsBroken
+        ? 0
+        : isBraking
+          ? 12
+          : headlightsMode > 0
+            ? 2.0
+            : 0;
+    }
     this.reverseLightMat.emissiveIntensity = isReversing ? 2.6 : 0.0;
   }
 
+  private createSoftHaloTexture(): THREE.Texture {
+    if (typeof document === 'undefined') {
+      const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+      t.needsUpdate = true;
+      return t;
+    }
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+    g.addColorStop(0, 'rgba(255,250,235,1)');
+    g.addColorStop(0.45, 'rgba(255,244,210,0.45)');
+    g.addColorStop(1, 'rgba(255,240,200,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private createBeamFadeTexture(): THREE.Texture {
+    if (typeof document === 'undefined') {
+      const t = new THREE.DataTexture(new Uint8Array([255, 255, 255, 180]), 1, 1);
+      t.needsUpdate = true;
+      return t;
+    }
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createLinearGradient(0, 0, 0, 64);
+    g.addColorStop(0, 'rgba(255,246,220,0.0)');
+    g.addColorStop(0.45, 'rgba(255,246,220,0.28)');
+    g.addColorStop(1, 'rgba(255,246,220,0.85)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    return tex;
+  }
+
   private disposeParts(): void {
+    this.glbLoadToken++;
+    this.glbGroup = null;
+    this.glbWheels = [];
+    this.glbActive = false;
+    this.underglow?.dispose();
+    this.underglow = null;
     this.root.remove(this.bodyGroup);
     for (const wv of this.wheelVisuals) this.scene.remove(wv.steerPivot);
     this.wheelVisuals = [];

@@ -361,6 +361,10 @@ export class HUD {
             <input id="chk-fx-beams" type="checkbox" />
           </div>
           <div class="setting-row">
+            <label for="chk-speed-fx">Speed Effects <span style="font-size:0.72rem;color:var(--text-muted);">(Blur, Shake &amp; Bloom)</span></label>
+            <input id="chk-speed-fx" type="checkbox" />
+          </div>
+          <div class="setting-row">
             <label for="chk-drs">Dynamic Resolution</label>
             <input id="chk-drs" type="checkbox" />
           </div>
@@ -603,6 +607,9 @@ export class HUD {
     this.q<HTMLInputElement>('#chk-fx-beams').addEventListener('change', (e) => {
       this.callbacks.onSettingChange({ fxHeadlightBeams: (e.target as HTMLInputElement).checked });
     });
+    this.q<HTMLInputElement>('#chk-speed-fx').addEventListener('change', (e) => {
+      this.callbacks.onSettingChange({ speedEffects: (e.target as HTMLInputElement).checked });
+    });
     this.q<HTMLInputElement>('#chk-drs').addEventListener('change', (e) => {
       this.callbacks.onSettingChange({ dynamicResolution: (e.target as HTMLInputElement).checked });
     });
@@ -712,6 +719,7 @@ export class HUD {
     this.q<HTMLInputElement>('#chk-fx-precip').checked = s.fxPrecipitation;
     this.q<HTMLInputElement>('#chk-fx-ao').checked = s.fxAO;
     this.q<HTMLInputElement>('#chk-fx-beams').checked = s.fxHeadlightBeams;
+    this.q<HTMLInputElement>('#chk-speed-fx').checked = s.speedEffects;
     this.q<HTMLInputElement>('#chk-drs').checked = s.dynamicResolution;
     this.q<HTMLInputElement>('#chk-30fps').checked = s.batterySaver30Fps;
     this.q<HTMLInputElement>('#chk-reduced').checked = s.reducedMotion;

@@ -401,8 +401,9 @@ export class WorldStreamer {
     const w = clamp(wetness, 0, 1);
     this.roadUniforms.uWetness.value = w;
     this.terrainUniforms.uWetness.value = w;
-    this.roadMat.roughness = lerp(0.88, 0.24, w);
-    this.roadMat.metalness = lerp(0.08, 0.26, w);
+    // Keep roughness = 1.0 so roughnessMap + shader control full 0.05..0.96 range
+    this.roadMat.roughness = lerp(1.0, 0.34, w);
+    this.roadMat.metalness = lerp(0.12, 0.28, w);
   }
 
   public setSurfaceVisuals(snowCover: number, aoStrength: number, reflectionsEnabled: boolean): void {

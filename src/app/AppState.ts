@@ -36,6 +36,7 @@ export interface GameSettings {
   fxPrecipitation: boolean;
   fxAO: boolean;
   fxHeadlightBeams: boolean;
+  speedEffects: boolean; // Master toggle: motion blur, FOV widening, high-speed shake & headlight bloom
   gearboxMode: GearboxMode;
   handlingPreset: HandlingPresetId;
   absEnabled: boolean;
@@ -82,6 +83,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   fxPrecipitation: true,
   fxAO: true,
   fxHeadlightBeams: true,
+  speedEffects: true,
   gearboxMode: 'auto',
   handlingPreset: 'balanced',
   absEnabled: true,

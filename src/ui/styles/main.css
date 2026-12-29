@@ -399,10 +399,10 @@ body.is-touch .hud-trip {
 /* Vehicle Door Enter/Exit Interaction Prompt */
 .interaction-prompt {
   position: absolute;
-  bottom: calc(84px + var(--safe-b));
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 9px 18px;
+  bottom: calc(58px + var(--safe-b));
+  left: calc(16px + var(--safe-l));
+  transform: none;
+  padding: 8px 14px;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.82);
   border: 1.5px solid rgba(255, 255, 255, 0.24);
@@ -466,9 +466,10 @@ body.menu-open .debug-overlay {
 /* Toast Notifications (positioned top-center clear of ?debug=1 overlay) */
 .toast {
   position: absolute;
-  top: calc(14px + var(--safe-t));
-  left: 50%;
-  transform: translateX(-50%);
+  top: calc(58px + var(--safe-t));
+  right: calc(16px + var(--safe-r));
+  left: auto;
+  transform: none;
   padding: 8px 16px;
   border-radius: 999px;
   background: var(--bg-glass-strong);
@@ -483,7 +484,7 @@ body.menu-open .debug-overlay {
 
 .toast.visible {
   opacity: 1;
-  transform: translateX(-50%) translateY(2px);
+  transform: translateY(2px);
 }
 
 /* Collapsible Settings Drawer */

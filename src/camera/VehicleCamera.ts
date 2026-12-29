@@ -18,6 +18,7 @@ export class VehicleCamera {
   public orbitPitch = 0.24;
   public orbitDistance = 7.4;
   public reducedMotion = false;
+  public speedEffectsEnabled = true;
 
   private readonly currentPos = new THREE.Vector3(0, 4, -8);
   private readonly currentLook = new THREE.Vector3(0, 1, 4);
@@ -91,8 +92,9 @@ export class VehicleCamera {
       this.targetLook.copy(carPos).add(this.lookOffset);
       desiredFov = 64;
     } else if (this.mode === 'chase') {
-      const pullBack = this.reducedMotion ? 0 : speedRatio * 1.15;
-      this.localOffset.set(steerInput * -0.45, 2.38 + speedRatio * 0.18, -6.4 - pullBack);
+      const fxOn = this.speedEffectsEnabled && !this.reducedMotion;
+      const pullBack = fxOn ? speedRatio * 1.4 : 0;
+      this.localOffset.set(steerInput * -0.45, 2.38 + (fxOn ? speedRatio * 0.18 : 0), -6.4 - pullBack);
       this.localOffset.applyQuaternion(carQuat);
       this.targetPos.copy(carPos).add(this.localOffset);
       // Keep camera comfortably above terrain/ground line even on steep crests
@@ -100,25 +102,28 @@ export class VehicleCamera {
 
       this.lookOffset.set(0, 0.92, 6.2).applyQuaternion(carQuat);
       this.targetLook.copy(carPos).add(this.lookOffset);
-      desiredFov = this.reducedMotion ? 60 : lerp(60, 74, speedRatio);
+      desiredFov = fxOn ? lerp(60, 82, speedRatio) : 60;
     } else if (this.mode === 'hood') {
+      const fxOn = this.speedEffectsEnabled && !this.reducedMotion;
       this.localOffset.set(0, 1.16, 0.35).applyQuaternion(carQuat);
       this.targetPos.copy(carPos).add(this.localOffset);
       this.lookOffset.set(0, 0.88, 18.0).applyQuaternion(carQuat);
       this.targetLook.copy(carPos).add(this.lookOffset);
-      desiredFov = this.reducedMotion ? 62 : lerp(62, 75, speedRatio);
+      desiredFov = fxOn ? lerp(62, 83, speedRatio) : 62;
     } else if (this.mode === 'bumper') {
+      const fxOn = this.speedEffectsEnabled && !this.reducedMotion;
       this.localOffset.set(0, 0.48, 2.25).applyQuaternion(carQuat);
       this.targetPos.copy(carPos).add(this.localOffset);
       this.lookOffset.set(0, 0.42, 22.0).applyQuaternion(carQuat);
       this.targetLook.copy(carPos).add(this.lookOffset);
-      desiredFov = this.reducedMotion ? 66 : lerp(66, 80, speedRatio);
+      desiredFov = fxOn ? lerp(66, 86, speedRatio) : 66;
     } else if (this.mode === 'cockpit') {
+      const fxOn = this.speedEffectsEnabled && !this.reducedMotion;
       this.localOffset.set(0.36, 0.92, -0.32).applyQuaternion(carQuat);
       this.targetPos.copy(carPos).add(this.localOffset);
       this.lookOffset.set(0.28, 0.78, 14.0).applyQuaternion(carQuat);
       this.targetLook.copy(carPos).add(this.lookOffset);
-      desiredFov = 68;
+      desiredFov = fxOn ? lerp(68, 76, speedRatio) : 68;
     } else {
       // Orbit free-look around car
       const horiz = Math.cos(this.orbitPitch) * this.orbitDistance;
@@ -156,20 +161,30 @@ export class VehicleCamera {
 
     this.camera.up.copy(this.up);
     this.camera.position.copy(this.currentPos);
-    if (this.shakeTrauma > 0.005) {
-      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.9);
-      this.shakePhase += dt * 48;
-      const shake = this.shakeTrauma * this.shakeTrauma;
-      const sx = Math.sin(this.shakePhase * 1.37) * shake * 0.28;
-      const sy = Math.cos(this.shakePhase * 1.91) * shake * 0.22;
-      const sz = Math.sin(this.shakePhase * 2.13) * shake * 0.14;
+
+    // Very small organic micro camera shake at high speed (gated by speedEffects switch!)
+    const speedShake =
+      this.speedEffectsEnabled && !this.reducedMotion && this.mode !== 'orbit'
+        ? clamp((speedMs - 22) / 36, 0, 1) * 0.018
+        : 0;
+    if (this.shakeTrauma > 0.005 || speedShake > 0.0005) {
+      this.shakePhase += dt * 52;
+      if (this.shakeTrauma > 0.005) {
+        this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.9);
+      } else {
+        this.shakeTrauma = 0;
+      }
+      const impactShake = this.shakeTrauma * this.shakeTrauma;
+      const sx = Math.sin(this.shakePhase * 1.37) * (impactShake * 0.28 + speedShake);
+      const sy = Math.cos(this.shakePhase * 1.91) * (impactShake * 0.22 + speedShake * 0.78);
+      const sz = Math.sin(this.shakePhase * 2.13) * (impactShake * 0.14);
       this.camera.position.x += sx;
       this.camera.position.y += sy;
       this.camera.position.z += sz;
-      this.camera.up.set(sx * 0.18, 1, 0).normalize();
+      this.camera.up.set(sx * 0.14, 1, 0).normalize();
       this.camera.lookAt(
-        this.currentLook.x + sx * 0.6,
-        this.currentLook.y + sy * 0.6,
+        this.currentLook.x + sx * 0.5,
+        this.currentLook.y + sy * 0.5,
         this.currentLook.z,
       );
     } else {

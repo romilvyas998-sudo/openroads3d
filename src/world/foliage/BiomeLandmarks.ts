@@ -149,10 +149,10 @@ export function buildMesaPillarGeo(): THREE.BufferGeometry {
   return g;
 }
 
-/** Urban boulevard streetlight pole & glowing head. */
+/** Urban & highway streetlight pole with solid base footing collar. */
 export function buildStreetlightPoleGeo(): THREE.BufferGeometry {
-  const g = new THREE.CylinderGeometry(0.08, 0.12, 7.6, 6);
-  g.translate(0, 3.8, 0);
+  const g = new THREE.CylinderGeometry(0.08, 0.22, 7.6, 8);
+  g.translate(0, 3.7, 0);
   g.computeBoundingSphere();
   return g;
 }

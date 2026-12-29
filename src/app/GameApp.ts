@@ -200,6 +200,7 @@ export class GameApp {
     this.cameraMgr = new VehicleCamera(window.innerWidth / Math.max(1, window.innerHeight));
     this.cameraMgr.setMode(this.settings.cameraMode);
     this.cameraMgr.reducedMotion = this.settings.reducedMotion;
+    this.cameraMgr.speedEffectsEnabled = this.settings.speedEffects;
 
     onProgress(28, 'Generating procedural PBR textures...');
     this.textures = createProceduralTextures(
@@ -560,6 +561,7 @@ export class GameApp {
     };
     const smSize = shadowMap[this.settings.shadowQuality];
     this.backend.setShadowQuality(smSize);
+    this.backend.setNeonBloomEnabled(this.settings.speedEffects && this.resolvedTier !== 'ultra-low');
     this.shadowRig.configure(smSize, this.activePreset.shadowRangeM);
 
     const drawDist =
@@ -675,6 +677,8 @@ export class GameApp {
       this.settings.fxPrecipitation,
     );
     this.vehicleRig?.setWeatherFinish(wetness, snowCover, beamsAllowed);
+    this.vehicleRig?.setHeadlightBloomEnabled(this.settings.speedEffects);
+    this.trafficSystem?.setWetness(wetness);
   }
 
   private applyVehicleSettings(): void {
@@ -709,6 +713,7 @@ export class GameApp {
       if (spec) {
         this.vehicle.setSpec(spec);
         this.vehicleRig.setSpec(spec);
+        this.placeVehicleOnRoad(Math.max(12, this.currentRoadS));
         this.crashPhysics.resetDamage();
         this.vehicleRig.applyDamageVisuals(0, 0, 0, 0, false, false);
         this.hud.setDamageHealth(100);
@@ -721,6 +726,9 @@ export class GameApp {
     this.cameraMgr.setMode(this.settings.cameraMode);
     this.vehicleRig.setCockpitView(this.settings.cameraMode === 'cockpit');
     this.cameraMgr.reducedMotion = this.settings.reducedMotion;
+    this.cameraMgr.speedEffectsEnabled = this.settings.speedEffects;
+    this.vehicleRig.setHeadlightBloomEnabled(this.settings.speedEffects);
+    this.backend.setNeonBloomEnabled(this.settings.speedEffects && this.resolvedTier !== 'ultra-low');
     this.input.steerSensitivity = this.settings.steerSensitivity;
     this.input.gamepadDeadzone = this.settings.gamepadDeadzone;
     this.input.gyroSensitivity = this.settings.gyroSensitivity;
@@ -1164,8 +1172,17 @@ export class GameApp {
     const isBraking = this.lastInputState.brake > 0.12 && this.vehicle.gear !== -1;
     const isReversing = this.vehicle.gear === -1;
 
-    // Sync car mesh & interpolated camera pose
-    this.vehicleRig.sync(this.vehicle, alpha, this.headlightsMode, isBraking, isReversing);
+    // Sync car mesh & interpolated camera pose (with spring-damper body suspension & bright brake lights)
+    this.vehicleRig.sync(
+      this.vehicle,
+      alpha,
+      this.headlightsMode,
+      isBraking,
+      isReversing,
+      frameDt,
+      this.lastInputState.throttle,
+      this.lastInputState.brake,
+    );
 
     this.carPosScratch.set(
       this.vehicle.prevPos.x + (this.vehicle.currPos.x - this.vehicle.prevPos.x) * alpha,
@@ -1225,6 +1242,7 @@ export class GameApp {
     }
     this.world.setNightMode(atmo.isDark);
     this.world.updateStreetLampLights(this.currentRoadS, atmo.isDark);
+    this.trafficSystem.updateUnderglowLights(this.carPosScratch.x, this.carPosScratch.z);
     this.shadowRig.update(this.carPosScratch.x, this.carPosScratch.y, this.carPosScratch.z, this.sky.sunDir);
     this.world.updateAtmosphereUniforms(
       this.elapsedTime,
@@ -1275,6 +1293,12 @@ export class GameApp {
       this.settings.weather === 'rain',
     );
     this.weatherFX.update(frameDt, this.cameraMgr.camera.position, this.vehicle.speedMs, this.elapsedTime);
+
+    // Update speed-scaled radial motion blur (0 when on foot, slow, or Speed Effects switch is off)
+    this.backend.setSpeedEffects(
+      this.settings.speedEffects && this.modeMgr.isDriving(),
+      this.vehicle.speedMs,
+    );
 
     // Render frame
     this.backend.render(this.scene, this.cameraMgr.camera);

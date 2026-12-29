@@ -16,10 +16,13 @@ export interface DetailedRoadMaterialResult {
 
 /**
  * Advanced PBR Road Surface Material with:
- * - High-resolution procedural asphalt albedo, Sobel normal, and tire-rut roughness maps
- * - Dynamic Rain Wetness: darkens asphalt & opens mirror-like organic world-space puddles
- * - Animated puddle micro-ripples & sky/horizon Fresnel reflection inside puddles
- * - Dynamic Snow / Frost dusting: lightly covers road edges while leaving clearer tire ruts
+ * - High-relief Sobel normal-mapped asphalt depth (stone chips, cracks, worn ruts)
+ * - World-space anti-repetition FBM breakup (color, repaved strips, non-periodic cracks, tyre streaks & worn paint)
+ * - Always-present scattered damp/wet patches (roughness -> 0.05–0.09) so street lamps, headlights,
+ *   and the night HDRI sky visibly reflect even on dry evenings!
+ * - Smooth mirror flattening inside wet patches (normal blended toward geometric surface normal)
+ * - Dynamic Rain expansion with animated micro-ripples & Fresnel sky reflection
+ * - Dynamic Snow / Frost dusting near road edges
  */
 export function createDetailedRoadMaterial(
   textures: ProceduralTextureSet,
@@ -29,16 +32,17 @@ export function createDetailedRoadMaterial(
     uWetness: { value: 0 },
     uSnowCover: { value: 0 },
     uReflectionsEnabled: { value: 1 },
-    uSkyReflectColor: { value: new THREE.Color(0xaec6da) },
+    uSkyReflectColor: { value: new THREE.Color(0x1e2c44) },
   };
 
   const material = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
     roughnessMap: textures.asphaltRoughnessMap,
     normalMap: textures.asphaltNormalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughness: 0.88,
-    metalness: 0.08,
+    normalScale: new THREE.Vector2(1.45, 1.45),
+    roughness: 1.0, // Let roughnessMap + world shader drive full 0.05..0.96 range
+    metalness: 0.12,
+    envMapIntensity: 1.35,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -99,6 +103,41 @@ export function createDetailedRoadMaterial(
             f.y
           );
         }
+
+        float roadFbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
+          for (int i = 0; i < 3; i++) {
+            v += a * roadNoise(p);
+            p = rot * p * 2.07;
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        // Shared wet patch mask: scattered glossy damp patches even when uWetness=0,
+        // expanding seamlessly into full rain puddles when uWetness->1
+        float roadWetPatchMask(vec2 wp, float uvX, float wetness) {
+          float edgeDist = abs(uvX - 0.5) * 2.0;
+          float n = roadFbm(wp * 0.062) * 0.62 + roadNoise(wp * 0.19) * 0.38;
+          // Scattered natural damp patches after evening dew / light shower
+          float dryNightPatches = smoothstep(0.54, 0.72, n) * 0.82;
+          // Full rain puddles cover much wider area
+          float rainPatches = smoothstep(0.36, 0.58, n) * wetness;
+          float edgeFade = 1.0 - smoothstep(0.84, 1.0, edgeDist);
+          return clamp(max(dryNightPatches, rainPatches) * edgeFade, 0.0, 1.0);
+        }
+
+        // Subtle non-repeating world-space tar crack network to hide texture tiling
+        float roadWorldCrack(vec2 wp) {
+          float r1 = abs(roadFbm(wp * 0.28 + vec2(3.1, 7.4)) - 0.5);
+          float r2 = abs(roadNoise(wp * 0.72 + vec2(-5.2, 2.7)) - 0.5);
+          float c1 = 1.0 - smoothstep(0.0, 0.018, r1);
+          float c2 = 1.0 - smoothstep(0.0, 0.024, r2);
+          float patchGate = smoothstep(0.45, 0.72, roadNoise(wp * 0.05 + vec2(11.3, 4.1)));
+          return clamp((c1 * 0.75 + c2 * 0.45) * patchGate, 0.0, 1.0);
+        }
       `,
       )
       .replace(
@@ -106,14 +145,41 @@ export function createDetailedRoadMaterial(
         /* glsl */ `
         #include <color_fragment>
         float edgeDist = abs(vRoadUv.x - 0.5) * 2.0; // 0 = center, 1 = shoulder edge
-        float puddleNoise = roadNoise(vRoadWorldPos.xz * 0.09) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.23) * 0.35;
-        float puddleMask = smoothstep(0.46, 0.66, puddleNoise) * uWetness * (1.0 - smoothstep(0.86, 1.0, edgeDist));
+        float wetPatch = roadWetPatchMask(vRoadWorldPos.xz, vRoadUv.x, uWetness);
 
-        // Wet asphalt visibly darkens as pores fill with water
-        diffuseColor.rgb *= mix(1.0, 0.56, uWetness * 0.85);
-        diffuseColor.rgb *= mix(1.0, 0.72, puddleMask);
+        // 1. World-space anti-repetition macro variation (breaks identical tiling completely!)
+        float macroLight = roadFbm(vRoadWorldPos.xz * 0.024);
+        float microTint = roadNoise(vRoadWorldPos.xz * 0.42);
+        // Distinct darker/lighter aged asphalt patches & subtle mineral color shift
+        diffuseColor.rgb *= mix(0.80, 1.24, macroLight);
+        diffuseColor.rgb += vec3(0.012, 0.011, 0.014) * (microTint - 0.5);
 
-        // Snow & frost accumulation (heavier near shoulders, clearer in tire tracks)
+        // 2. Non-periodic world-space dark tyre marks in both lanes' wheel paths
+        float laneTrack =
+          exp(-pow((vRoadUv.x - 0.16) / 0.055, 2.0)) +
+          exp(-pow((vRoadUv.x - 0.34) / 0.055, 2.0)) +
+          exp(-pow((vRoadUv.x - 0.66) / 0.055, 2.0)) +
+          exp(-pow((vRoadUv.x - 0.84) / 0.055, 2.0));
+        float tyreVar = roadFbm(vec2(vRoadWorldPos.x * 0.09, vRoadWorldPos.z * 0.035));
+        float tyreStreak = clamp(laneTrack, 0.0, 1.0) * smoothstep(0.32, 0.78, tyreVar);
+        diffuseColor.rgb *= mix(1.0, 0.68, tyreStreak * 0.72);
+
+        // 3. Extra world-space weathered tar cracks breaking tile periodicity
+        float wCrack = roadWorldCrack(vRoadWorldPos.xz);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.028, 0.030, 0.035), wCrack * 0.78);
+
+        // 4. Gently weather & vary brightness of white/amber lane paint along the road
+        float luma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+        if (luma > 0.32) {
+          float paintWear = smoothstep(0.24, 0.72, roadFbm(vRoadWorldPos.xz * 0.32));
+          diffuseColor.rgb = mix(vec3(0.09, 0.095, 0.105), diffuseColor.rgb, mix(0.45, 1.0, paintWear));
+        }
+
+        // 5. Darken asphalt inside wet patches & rain wetness
+        diffuseColor.rgb *= mix(1.0, 0.58, uWetness * 0.8);
+        diffuseColor.rgb *= mix(1.0, 0.56, wetPatch);
+
+        // 6. Snow & frost accumulation (heavier near shoulders, clearer in tire tracks)
         if (uSnowCover > 0.01) {
           float tireClear = exp(-pow((abs(vRoadUv.x - 0.5) - 0.24) / 0.11, 2.0));
           float snowN = roadNoise(vRoadWorldPos.xz * 0.22);
@@ -128,27 +194,52 @@ export function createDetailedRoadMaterial(
         '#include <roughnessmap_fragment>',
         /* glsl */ `
         #include <roughnessmap_fragment>
-        float rPuddleN = roadNoise(vRoadWorldPos.xz * 0.09) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.23) * 0.35;
-        float rPuddle = smoothstep(0.46, 0.66, rPuddleN) * uWetness;
-        roughnessFactor = mix(roughnessFactor, 0.28, uWetness * 0.75);
-        roughnessFactor = mix(roughnessFactor, 0.05, rPuddle * uReflectionsEnabled);
+        float rWetPatch = roadWetPatchMask(vRoadWorldPos.xz, vRoadUv.x, uWetness);
+        float rCrack = roadWorldCrack(vRoadWorldPos.xz);
+        // Subtle world-space roughness breakup hides repeating polish stripes
+        float rMacro = roadFbm(vRoadWorldPos.xz * 0.045);
+        roughnessFactor = clamp(roughnessFactor * mix(0.84, 1.12, rMacro), 0.12, 0.98);
+        // Glossy tar-sealed cracks catch street lights
+        roughnessFactor = mix(roughnessFactor, 0.22, rCrack * 0.85);
+        // Rain dampens entire road; scattered wet patches become crisp mirror reflectors!
+        roughnessFactor = mix(roughnessFactor, 0.26, uWetness * 0.72);
+        roughnessFactor = mix(roughnessFactor, 0.055, rWetPatch * uReflectionsEnabled);
         if (uSnowCover > 0.01) {
-          roughnessFactor = mix(roughnessFactor, 0.76, uSnowCover * 0.55);
+          roughnessFactor = mix(roughnessFactor, 0.78, uSnowCover * 0.55);
         }
+      `,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+        #include <normal_fragment_maps>
+        // Smooth water film inside wet patches so street lamps & headlights form crisp mirror streaks
+        float nWetPatch = roadWetPatchMask(vRoadWorldPos.xz, vRoadUv.x, uWetness);
+        float nFilm = clamp(nWetPatch * 0.85 + uWetness * 0.25, 0.0, 0.92);
+        normal = normalize(mix(normal, nonPerturbedNormal, nFilm * uReflectionsEnabled));
+        // Subtle rotated world-space micro-grain break-up on dry stone
+        float g1 = roadNoise(vRoadWorldPos.xz * 2.35 + vec2(1.7, 3.2));
+        float g2 = roadNoise(vRoadWorldPos.xz * 5.15 - vec2(4.1, 0.8));
+        vec3 antiTilePerturb = vec3((g1 - 0.5) * 0.09, (g2 - 0.5) * 0.09, 0.0);
+        normal = normalize(normal + antiTilePerturb * (1.0 - nFilm));
       `,
       )
       .replace(
         '#include <dithering_fragment>',
         /* glsl */ `
-        if (uWetness > 0.05 && uReflectionsEnabled > 0.5) {
-          float refN = roadNoise(vRoadWorldPos.xz * 0.09) * 0.65 + roadNoise(vRoadWorldPos.xz * 0.23) * 0.35;
-          float refPuddle = smoothstep(0.46, 0.66, refN) * uWetness;
-          vec3 viewDir = normalize(cameraPosition - vRoadWorldPos);
-          // Subtle animated raindrop ripple wobble in puddles
-          float ripple = sin(vRoadWorldPos.x * 14.0 + uTime * 9.0) * sin(vRoadWorldPos.z * 14.0 - uTime * 7.5) * 0.03;
-          vec3 pNorm = normalize(vec3(ripple, 1.0, ripple));
-          float fresnel = pow(1.0 - max(dot(viewDir, pNorm), 0.0), 3.6);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyReflectColor, clamp(fresnel * (0.28 * uWetness + 0.62 * refPuddle), 0.0, 0.72));
+        if (uReflectionsEnabled > 0.5) {
+          float refPatch = roadWetPatchMask(vRoadWorldPos.xz, vRoadUv.x, uWetness);
+          if (refPatch > 0.02 || uWetness > 0.05) {
+            vec3 viewDir = normalize(cameraPosition - vRoadWorldPos);
+            // Animated micro-ripple only when actively raining
+            float ripple = uWetness > 0.05
+              ? sin(vRoadWorldPos.x * 14.0 + uTime * 9.0) * sin(vRoadWorldPos.z * 14.0 - uTime * 7.5) * 0.025 * uWetness
+              : 0.0;
+            vec3 pNorm = normalize(vec3(ripple, 1.0, ripple));
+            float fresnel = pow(1.0 - max(dot(viewDir, pNorm), 0.0), 3.4);
+            float refStrength = clamp(fresnel * (0.22 * uWetness + 0.58 * refPatch), 0.0, 0.72);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyReflectColor, refStrength);
+          }
         }
         #include <dithering_fragment>
       `,

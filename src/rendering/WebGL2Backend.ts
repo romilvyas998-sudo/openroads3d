@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { IRendererBackend, RendererCapabilitiesInfo } from './IRendererBackend';
+import { NeonBloomPipeline } from './NeonBloomPipeline';
 
 export async function probeWebGPUSupport(): Promise<boolean> {
   if (typeof navigator === 'undefined' || !('gpu' in navigator)) return false;
@@ -21,6 +22,10 @@ export class WebGL2Backend implements IRendererBackend {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly capabilities: RendererCapabilitiesInfo;
   private readonly canvas: HTMLCanvasElement;
+  private readonly neonBloom: NeonBloomPipeline;
+  private lastWidth = 1280;
+  private lastHeight = 720;
+  private lastPixelRatio = 1;
 
   constructor(canvas: HTMLCanvasElement, antialias: boolean, maxAnisoHint: number) {
     this.canvas = canvas;
@@ -40,6 +45,7 @@ export class WebGL2Backend implements IRendererBackend {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = true;
+    this.neonBloom = new NeonBloomPipeline(this.renderer);
 
     const gl = this.renderer.getContext();
     const maxAnisotropy = Math.min(this.renderer.capabilities.getMaxAnisotropy(), maxAnisoHint);
@@ -57,8 +63,24 @@ export class WebGL2Backend implements IRendererBackend {
   }
 
   public resize(width: number, height: number, pixelRatio: number): void {
+    this.lastWidth = width;
+    this.lastHeight = height;
+    this.lastPixelRatio = pixelRatio;
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height, false);
+    this.neonBloom.resize(width, height, pixelRatio);
+  }
+
+  public setNeonBloomEnabled(enabled: boolean): void {
+    this.neonBloom.enabled = enabled;
+    if (enabled) {
+      this.neonBloom.resize(this.lastWidth, this.lastHeight, this.lastPixelRatio);
+    }
+  }
+
+  public setSpeedEffects(enabled: boolean, speedMs: number): void {
+    this.neonBloom.speedEffectsEnabled = enabled;
+    this.neonBloom.currentSpeedMs = speedMs;
   }
 
   public setShadowQuality(mapSize: number): void {
@@ -66,7 +88,7 @@ export class WebGL2Backend implements IRendererBackend {
   }
 
   public render(scene: THREE.Scene, camera: THREE.Camera): void {
-    this.renderer.render(scene, camera);
+    this.neonBloom.render(scene, camera);
   }
 
   public compile(scene: THREE.Scene, camera: THREE.Camera): void {
@@ -79,9 +101,10 @@ export class WebGL2Backend implements IRendererBackend {
     geometries: number;
     textures: number;
   } {
+    const mainStats = this.neonBloom.getLastRenderStats();
     return {
-      drawCalls: this.renderer.info.render.calls,
-      triangles: this.renderer.info.render.triangles,
+      drawCalls: mainStats.drawCalls > 0 ? mainStats.drawCalls : this.renderer.info.render.calls,
+      triangles: mainStats.triangles > 0 ? mainStats.triangles : this.renderer.info.render.triangles,
       geometries: this.renderer.info.memory.geometries,
       textures: this.renderer.info.memory.textures,
     };
@@ -109,6 +132,7 @@ export class WebGL2Backend implements IRendererBackend {
   }
 
   public dispose(): void {
+    this.neonBloom.dispose();
     this.renderer.dispose();
   }
 }

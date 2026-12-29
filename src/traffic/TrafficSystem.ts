@@ -6,6 +6,12 @@ import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import type { BiomeConfig } from '@/world/terrain/BiomeRegistry';
 import type { RoadSplineGenerator } from '@/world/road/RoadSplineGenerator';
 import { classifyCrashImpact, type ImpactZone } from '@/physics/CrashPhysics';
+import { buildDetailedSportsCar } from '@/vehicle/SportsCarBuilder';
+import {
+  createNeonUnderglowRig,
+  resolveNeonColor,
+  type NeonUnderglowRig,
+} from '@/rendering/NeonUnderglow';
 
 type TrafficKind = 'sedan' | 'suv' | 'coupe';
 
@@ -24,7 +30,8 @@ export interface TrafficCollisionResult {
 
 interface TrafficCar {
   root: THREE.Group;
-  wheels: THREE.Mesh[];
+  wheels: THREE.Object3D[];
+  underglow: NeonUnderglowRig;
   headlightMat: THREE.MeshStandardMaterial;
   tailLightMat: THREE.MeshStandardMaterial;
   body: RAPIER.RigidBody | null;
@@ -56,15 +63,12 @@ interface TrafficCar {
   yawVel: number;
 }
 
+// 4 distinct glossy clearcoat sports car finishes popping vividly under night HDRI & street lamps
 const TRAFFIC_COLORS = [
-  0xcbd5e1, // Metallic silver
-  0x243b5a, // Deep navy
-  0xeef2f6, // Pearl white
-  0x3b424c, // Graphite slate
-  0x7c2d36, // Burgundy
-  0x2e4f42, // Forest green
-  0x8b6e4e, // Warm bronze
-  0x1e242c, // Obsidian
+  0xc81e2b, // Crimson Rosso Red
+  0x1d4ed8, // Electric Cobalt Blue
+  0xd97706, // Solar Amber Gold
+  0x0d9488, // Emerald Jade Teal
 ];
 
 /** Pure lane offset helper: +1 (right lane, same direction), -1 (left lane, oncoming). */
@@ -107,6 +111,7 @@ export class TrafficSystem {
   public enabled = true;
 
   private readonly cars: TrafficCar[] = [];
+  private readonly trafficLights: THREE.PointLight[] = [];
   private readonly maxCars = 10;
   private readonly physics: PhysicsWorld | null;
   private readonly rng: SeededRandom;
@@ -160,6 +165,13 @@ export class TrafficSystem {
     }
 
     this.buildPool();
+    // 4 pooled real PointLights snapped under the 4 nearest traffic cars so neon reflects in wet patches
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight(0xffffff, 0, 5.8, 2.0);
+      pl.castShadow = false;
+      this.trafficLights.push(pl);
+      scene.add(pl);
+    }
     scene.add(this.root);
   }
 
@@ -178,81 +190,33 @@ export class TrafficSystem {
     for (let i = 0; i < this.maxCars; i++) {
       const kind = kinds[i % kinds.length];
       const laneDir: 1 | -1 = i % 2 === 0 ? -1 : 1; // Alternate oncoming & same-direction
-      const paint = this.paintMats[i % this.paintMats.length];
+      const colorHex = TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
 
-      const isSuv = kind === 'suv';
-      const isCoupe = kind === 'coupe';
-      const w = isSuv ? 1.92 : 1.82;
-      const len = isSuv ? 4.55 : isCoupe ? 4.15 : 4.4;
-      const bodyH = isSuv ? 0.68 : 0.54;
-      const cabH = isSuv ? 0.62 : 0.44;
-      const cabL = isSuv ? 2.8 : isCoupe ? 1.75 : 2.15;
-
-      const root = new THREE.Group();
-
-      const lower = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(w, bodyH, len)), paint);
-      lower.position.y = isSuv ? 0.64 : 0.54;
-      lower.castShadow = true;
-      lower.receiveShadow = true;
-      root.add(lower);
-
-      const cabin = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(w * 0.84, cabH, cabL)), this.glassMat);
-      cabin.position.set(0, lower.position.y + bodyH * 0.5 + cabH * 0.46, isSuv ? -0.25 : -0.15);
-      cabin.castShadow = true;
-      root.add(cabin);
-
-      const roof = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(w * 0.8, 0.08, cabL * 0.85)), paint);
-      roof.position.set(0, cabin.position.y + cabH * 0.5, cabin.position.z);
-      root.add(roof);
-
-      const bumperF = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(w * 0.98, 0.16, 0.14)), this.trimMat);
-      bumperF.position.set(0, 0.36, len * 0.5);
-      const bumperR = bumperF.clone();
-      bumperR.position.z = -len * 0.5;
-      root.add(bumperF, bumperR);
-
-      const headlightMat = this.trackM(
-        new THREE.MeshStandardMaterial({
-          color: 0xf8fbff,
-          emissive: 0xfff0cc,
-          emissiveIntensity: 0.4,
-          roughness: 0.2,
-        }),
+      const w = 1.9;
+      const len = 4.52;
+      const built = buildDetailedSportsCar(
+        colorHex,
+        this.wheelGeo,
+        this.glassMat,
+        this.trimMat,
+        undefined,
+        this.wheelMat,
       );
-      const tailLightMat = this.trackM(
-        new THREE.MeshStandardMaterial({
-          color: 0x701116,
-          emissive: 0xff2228,
-          emissiveIntensity: 0.4,
-          roughness: 0.25,
-        }),
+      for (const g of built.geometries) this.trackedGeos.push(g);
+      for (const m of built.materials) this.trackedMats.push(m);
+
+      const root = built.root;
+      const underglow = createNeonUnderglowRig(
+        resolveNeonColor(colorHex),
+        w,
+        len,
+        0.0,
+        false,
       );
-
-      for (const side of [-1, 1]) {
-        const hl = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(0.36, 0.12, 0.08)), headlightMat);
-        hl.position.set(side * (w * 0.34), lower.position.y + 0.08, len * 0.5 + 0.02);
-        root.add(hl);
-
-        const tl = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(0.42, 0.11, 0.08)), tailLightMat);
-        tl.position.set(side * (w * 0.32), lower.position.y + 0.08, -len * 0.5 - 0.02);
-        root.add(tl);
-      }
-
-      const wheels: THREE.Mesh[] = [];
-      const wx = w * 0.48;
-      const wzF = len * 0.32;
-      const wzR = -len * 0.32;
-      for (const [x, z] of [
-        [wx, wzF],
-        [-wx, wzF],
-        [wx, wzR],
-        [-wx, wzR],
-      ]) {
-        const wm = new THREE.Mesh(this.wheelGeo, this.wheelMat);
-        wm.position.set(x, 0.32, z);
-        root.add(wm);
-        wheels.push(wm);
-      }
+      root.add(underglow.group);
+      const wheels = built.wheels;
+      const headlightMat = built.headlightMat;
+      const tailLightMat = built.tailLightMat;
 
       let body: RAPIER.RigidBody | null = null;
       if (this.physics?.isInitialized()) {
@@ -272,6 +236,7 @@ export class TrafficSystem {
       this.cars.push({
         root,
         wheels,
+        underglow,
         headlightMat,
         tailLightMat,
         body,
@@ -306,6 +271,40 @@ export class TrafficSystem {
 
   public setBiome(biome: BiomeConfig): void {
     this.biome = biome;
+  }
+
+  public setWetness(wetness: number): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      this.cars[i].underglow.setWetness(wetness);
+    }
+  }
+
+  /** Snaps 4 pooled dynamic PointLights under the closest active traffic cars in each car's own neon color. */
+  public updateUnderglowLights(playerX: number, playerZ: number): void {
+    const candidates: Array<{ idx: number; d2: number }> = [];
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (!c.active || !c.root.visible) continue;
+      const dx = c.root.position.x - playerX;
+      const dz = c.root.position.z - playerZ;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < 90 * 90) {
+        candidates.push({ idx: i, d2 });
+      }
+    }
+    candidates.sort((a, b) => a.d2 - b.d2);
+
+    for (let k = 0; k < this.trafficLights.length; k++) {
+      const pl = this.trafficLights[k];
+      if (k < candidates.length) {
+        const c = this.cars[candidates[k].idx];
+        pl.position.set(c.root.position.x, c.root.position.y + 0.34, c.root.position.z);
+        pl.color.setHex(c.underglow.colorHex);
+        pl.intensity = c.crashed ? 3.5 : 6.5;
+      } else {
+        pl.intensity = 0;
+      }
+    }
   }
 
   public getTargetActiveCars(): number {
@@ -689,7 +688,11 @@ export class TrafficSystem {
   }
 
   public dispose(): void {
+    for (const pl of this.trafficLights) {
+      pl.parent?.remove(pl);
+    }
     for (const c of this.cars) {
+      c.underglow.dispose();
       if (c.body && this.physics?.isInitialized()) {
         this.physics.world.removeRigidBody(c.body);
         c.body = null;
