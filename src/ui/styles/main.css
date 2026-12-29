@@ -1138,3 +1138,48 @@ body.menu-open .debug-overlay {
     max-width: none;
   }
 }
+
+/* Vehicle Left / Right Turn Signal & Hazard Indicator Controls */
+.signal-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+  pointer-events: auto;
+  position: relative;
+  z-index: 25;
+}
+
+.sig-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.62);
+  color: rgba(226, 232, 240, 0.65);
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.08s ease, color 0.08s ease, box-shadow 0.08s ease;
+}
+
+.sig-btn:hover {
+  border-color: rgba(255, 184, 34, 0.55);
+  color: #fde68a;
+}
+
+.sig-btn.blinking {
+  background: rgba(245, 158, 11, 0.92);
+  border-color: #fde68a;
+  color: #111827;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.85);
+}
+
+.sig-btn.hazard.blinking-haz {
+  background: rgba(239, 68, 68, 0.92);
+  border-color: #fecaca;
+  color: #ffffff;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.85);
+}

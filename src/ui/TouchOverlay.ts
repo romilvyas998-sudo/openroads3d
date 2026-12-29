@@ -148,7 +148,9 @@ export class TouchOverlay {
 
   private hapticTap(): void {
     try {
-      navigator.vibrate?.(10);
+      if (typeof navigator !== 'undefined' && navigator.userActivation?.hasBeenActive) {
+        navigator.vibrate?.(10);
+      }
     } catch {
       // ignore unsupported vibration API
     }

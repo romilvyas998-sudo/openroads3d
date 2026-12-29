@@ -7,6 +7,15 @@ import type { ProceduralTextureSet } from '@/rendering/ProceduralTextures';
 import type { BiomeConfig } from './terrain/BiomeRegistry';
 import { RoadSplineGenerator } from './road/RoadSplineGenerator';
 import {
+  CROSS_ROAD_HALF_LEN_M,
+  ROAD_4_LANE_WIDTH_M,
+  ROAD_8_LANE_WIDTH_M,
+  getIntersectionsInRange,
+  isInsideIntersectionOpening,
+  isPointInsideCrossRoad,
+} from './road/RoadNetwork';
+import { getTrafficSignalState, type SignalPhase } from './road/TrafficSignalController';
+import {
   RoadSpatialIndex,
   TerrainSampler,
   generateChunkPropPlacements,
@@ -37,6 +46,19 @@ import {
   createLighthouseStripeTexture,
   createSkyscraperWindowTexture,
 } from './foliage/BiomeLandmarks';
+import {
+  BUILDING_MODEL_SPECS,
+  loadBuildingPack,
+  type BuildingKind,
+  type BuildingPaletteId,
+  type LoadedBuildingPack,
+} from './foliage/BuildingPackLoader';
+import {
+  buildJacarandaCanopyGeometry,
+  buildJacarandaTrunkGeometry,
+  createJacarandaMaterials,
+  type JacarandaMaterialSet,
+} from './foliage/JacarandaTree';
 
 type TerrainLODLevel = 0 | 1 | 2; // 0 = high (near), 1 = med, 2 = low (far)
 
@@ -133,6 +155,19 @@ export class WorldStreamer {
   private readonly lampPoolMat: THREE.MeshBasicMaterial;
   private readonly lampPoolTex: THREE.Texture;
   private readonly lampLights: THREE.PointLight[] = [];
+  // Shared live cycling traffic signal lens materials (6 materials update every intersection at zero cost!)
+  private readonly sigMainRedMat = new THREE.MeshBasicMaterial({ color: 0xff2a3a });
+  private readonly sigMainAmberMat = new THREE.MeshBasicMaterial({ color: 0x261f12 });
+  private readonly sigMainGreenMat = new THREE.MeshBasicMaterial({ color: 0x22ff88 });
+  private readonly sigCrossRedMat = new THREE.MeshBasicMaterial({ color: 0xff2a3a });
+  private readonly sigCrossGreenMat = new THREE.MeshBasicMaterial({ color: 0x10261c });
+  private lastSignalPhase: SignalPhase | null = null;
+  private readonly jacarandaMats: JacarandaMaterialSet;
+  private readonly jacarandaTrunkGeo: THREE.BufferGeometry;
+  private readonly jacarandaCanopyGeo: THREE.BufferGeometry;
+  private buildingPack: LoadedBuildingPack | null = null;
+  private isNightMode = false;
+  private isDisposed = false;
 
   // Shared sculpted prop & landmark geometries
   private readonly trunkGeo: THREE.BufferGeometry;
@@ -314,6 +349,11 @@ export class WorldStreamer {
 
     this.treeLodGeo = buildTreeLODGeometry();
 
+    const jac = buildJacarandaTrunkGeometry();
+    this.jacarandaTrunkGeo = jac.geometry;
+    this.jacarandaCanopyGeo = buildJacarandaCanopyGeometry(jac.branchTips);
+    this.jacarandaMats = createJacarandaMaterials(this.windUniforms);
+
     this.cactusGeo = new THREE.CylinderGeometry(0.32, 0.42, 4.4, 7);
     this.cactusGeo.translate(0, 2.2, 0);
 
@@ -349,6 +389,14 @@ export class WorldStreamer {
     this.syncBiomeColors();
     this.setupWater();
     scene.add(this.root);
+
+    // Asynchronously load uploaded city/village OBJ building pack and upgrade chunks once ready
+    void loadBuildingPack().then((pack) => {
+      if (!pack || this.isDisposed) return;
+      this.buildingPack = pack;
+      pack.setNightMode(this.isNightMode);
+      this.clearChunks();
+    });
   }
 
   private syncBiomeColors(): void {
@@ -438,14 +486,33 @@ export class WorldStreamer {
   }
 
   public setNightMode(isDark: boolean): void {
+    this.isNightMode = isDark;
     this.reflectorMat.emissiveIntensity = isDark ? 2.6 : 0.35;
-    this.skyscraperMat.emissiveIntensity = isDark ? 1.25 : 0.18;
+    this.skyscraperMat.emissiveIntensity = isDark ? 1.25 : 0.0;
+    this.skyscraperMat.color.setHex(isDark ? 0xffffff : 0xc6d0dc);
     this.streetLampMat.emissiveIntensity = isDark ? 5.2 : 0.3;
     this.lampPoolMat.opacity = isDark ? 0.36 : 0.0;
     this.lampPoolMat.visible = isDark;
+    this.buildingPack?.setNightMode(isDark);
     for (let i = 0; i < this.lampLights.length; i++) {
       this.lampLights[i].intensity = isDark ? 28 : 0;
     }
+  }
+
+  /** Animates all connected 4-way intersection traffic signals (Green -> Amber -> Red). */
+  public updateTrafficSignals(elapsedSec: number): SignalPhase {
+    const state = getTrafficSignalState(elapsedSec);
+    if (state.main !== this.lastSignalPhase) {
+      this.lastSignalPhase = state.main;
+      // Main highway faces
+      this.sigMainRedMat.color.setHex(state.main === 'red' ? 0xff2a3a : 0x281216);
+      this.sigMainAmberMat.color.setHex(state.main === 'amber' ? 0xffb822 : 0x2a2010);
+      this.sigMainGreenMat.color.setHex(state.main === 'green' ? 0x22ff88 : 0x10261c);
+      // Cross-road faces
+      this.sigCrossRedMat.color.setHex(state.cross === 'red' ? 0xff2a3a : 0x281216);
+      this.sigCrossGreenMat.color.setHex(state.cross === 'green' ? 0x22ff88 : 0x10261c);
+    }
+    return state.main;
   }
 
   /** Snaps the 4 pooled real PointLights onto the nearest overhead highway lamp pairs. */
@@ -724,6 +791,7 @@ export class WorldStreamer {
     // Road ribbon mesh: 3 segments across (left edge, center crown, right edge)
     const positions = new Float32Array(rows * 3 * 3);
     const uvs = new Float32Array(rows * 3 * 2);
+    const roadWidths = new Float32Array(rows * 3);
     const indices = new Uint32Array((rows - 1) * 12);
 
     // Gravel shoulder verge apron extending softly into terrain
@@ -732,6 +800,7 @@ export class WorldStreamer {
 
     let vi = 0;
     let ui = 0;
+    let wi = 0;
     const postsLeft: THREE.Matrix4[] = [];
     const postsRight: THREE.Matrix4[] = [];
     const railVertsL: number[] = [];
@@ -759,6 +828,7 @@ export class WorldStreamer {
         positions[vi++] = wz - anchor.z;
         uvs[ui++] = uCoords[c];
         uvs[ui++] = vCoord;
+        roadWidths[wi++] = p.width;
       }
 
       // Shoulder verge skirts (tapered slightly down into ground)
@@ -790,9 +860,10 @@ export class WorldStreamer {
         vergeInds.push(pBase + 2, pBase + 3, vBase + 2, pBase + 3, vBase + 3, vBase + 2);
       }
 
-      // Guardrails (single clean strip + DoubleSide material => crisp silver normals, zero black averaging!)
+      // Guardrails (paused cleanly across connected 4-lane cross-road intersections!)
       if (this.biome.hasGuardrails) {
         const railLat = p.width * 0.5 + p.shoulderWidth + 0.35;
+        const openNow = isInsideIntersectionOpening(s, 1.5);
         const pushRail = (side: -1 | 1, verts: number[], inds: number[]) => {
           const base = verts.length / 3;
           const wx = p.x + p.rx * railLat * side;
@@ -800,7 +871,7 @@ export class WorldStreamer {
           const wy = p.y + railLat * side * tanBank;
           verts.push(wx - anchor.x, wy - anchor.y + 0.42, wz - anchor.z);
           verts.push(wx - anchor.x, wy - anchor.y + 0.72, wz - anchor.z);
-          if (r > 0) {
+          if (r > 0 && !openNow && !isInsideIntersectionOpening(s - ROAD_STEP, 1.5)) {
             const pb = base - 2;
             if (side > 0) {
               inds.push(pb, pb + 1, base, pb + 1, base + 1, base);
@@ -813,8 +884,8 @@ export class WorldStreamer {
         pushRail(1, railVertsR, railIndsR);
       }
 
-      // Reflective delineator posts every 28m
-      if (r % 7 === 0 && s < endS) {
+      // Reflective delineator posts every 28m (skipped inside intersection openings)
+      if (r % 7 === 0 && s < endS && !isInsideIntersectionOpening(s, 2.0)) {
         const postLat = p.width * 0.5 + p.shoulderWidth + 0.25;
         const addPost = (side: -1 | 1, list: THREE.Matrix4[]) => {
           const wx = p.x + p.rx * postLat * side;
@@ -857,6 +928,7 @@ export class WorldStreamer {
     const roadGeo = new THREE.BufferGeometry();
     roadGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     roadGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    roadGeo.setAttribute('aRoadWidth', new THREE.BufferAttribute(roadWidths, 1));
     roadGeo.setIndex(new THREE.BufferAttribute(indices, 1));
     roadGeo.computeVertexNormals();
     roadGeo.computeBoundingSphere();
@@ -940,7 +1012,7 @@ export class WorldStreamer {
       const lampMats: THREE.Matrix4[] = [];
       for (let r = 0; r < rows; r += 8) {
         const s = startS + r * ROAD_STEP;
-        if (s >= endS) break;
+        if (s >= endS || isInsideIntersectionOpening(s, 3.5)) break;
         const p = this.spline.sampleAtS(s);
         const lat = p.width * 0.5 + p.shoulderWidth + 0.9;
         for (const side of [-1, 1] as const) {
@@ -993,7 +1065,165 @@ export class WorldStreamer {
       }
     }
 
+    // Connected 4-Lane Cross-Road Intersections (zebra crosswalks, traffic signals & overhead gantry signs!)
+    const intersections = getIntersectionsInRange(startS, endS);
+    for (let i = 0; i < intersections.length; i++) {
+      this.buildCrossRoadIntersection(group, intersections[i], anchor, geometries, materials, textures);
+    }
+
     return { index, group, geometries, instancedMeshes, materials, textures };
+  }
+
+  /**
+   * Builds a connected 4-lane cross-road intersection deck, white zebra crosswalk stripes,
+   * 4 corner traffic light signal poles, and an overhead green highway directional gantry.
+   */
+  private buildCrossRoadIntersection(
+    group: THREE.Group,
+    interS: number,
+    anchor: { x: number; y: number; z: number },
+    geometries: THREE.BufferGeometry[],
+    materials: THREE.Material[],
+    textures: THREE.Texture[],
+  ): void {
+    const p = this.spline.sampleAtS(interS);
+    const interGroup = new THREE.Group();
+    interGroup.position.set(p.x - anchor.x, p.y - anchor.y, p.z - anchor.z);
+    interGroup.rotation.y = p.heading;
+
+    const crossLen = CROSS_ROAD_HALF_LEN_M * 2;
+    const crossW = ROAD_4_LANE_WIDTH_M;
+    const mainHalfW = p.width * 0.5;
+
+    // 1. Connected 4-lane cross-road asphalt ribbon extending left & right of main highway
+    const crGeo = new THREE.PlaneGeometry(crossW, crossLen, 2, 16);
+    crGeo.rotateX(-Math.PI / 2);
+    crGeo.rotateY(Math.PI * 0.5);
+    const uvAttr = crGeo.getAttribute('uv') as THREE.BufferAttribute;
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setY(i, uvAttr.getY(i) * (crossLen / 16));
+    }
+    const widthAttr = new Float32Array(uvAttr.count);
+    widthAttr.fill(crossW);
+    crGeo.setAttribute('aRoadWidth', new THREE.BufferAttribute(widthAttr, 1));
+    geometries.push(crGeo);
+    const crMesh = new THREE.Mesh(crGeo, this.roadMat);
+    crMesh.position.y = -0.008;
+    crMesh.receiveShadow = true;
+    interGroup.add(crMesh);
+
+    // 2. Crisp white zebra crosswalks & stop bars across main highway approaches
+    const paintMat = new THREE.MeshBasicMaterial({
+      color: 0xeaf0f6,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    materials.push(paintMat);
+    const stripeGeo = new THREE.PlaneGeometry(0.55, 2.8);
+    stripeGeo.rotateX(-Math.PI / 2);
+    geometries.push(stripeGeo);
+    const zCross = crossW * 0.5 + 1.6;
+    for (const zSign of [-1, 1] as const) {
+      for (let x = -mainHalfW + 1.2; x <= mainHalfW - 1.2; x += 1.45) {
+        const sMesh = new THREE.Mesh(stripeGeo, paintMat);
+        sMesh.position.set(x, 0.04, zSign * zCross);
+        interGroup.add(sMesh);
+      }
+    }
+
+    // 3. Four corner Traffic Signal Poles with LIVE cycling Red / Amber / Green LEDs
+    const poleGeo = new THREE.CylinderGeometry(0.11, 0.14, 6.2, 6);
+    const boxGeo = new THREE.BoxGeometry(0.45, 1.35, 0.42);
+    const ledGeo = new THREE.CircleGeometry(0.14, 12);
+    geometries.push(poleGeo, boxGeo, ledGeo);
+
+    const cx = mainHalfW + p.shoulderWidth + 1.2;
+    const cz = crossW * 0.5 + 2.2;
+    const mainLensMats = [this.sigMainRedMat, this.sigMainAmberMat, this.sigMainGreenMat];
+    for (const sx of [-1, 1] as const) {
+      for (const sz of [-1, 1] as const) {
+        const pole = new THREE.Mesh(poleGeo, this.railMat);
+        pole.position.set(sx * cx, 3.1, sz * cz);
+        interGroup.add(pole);
+
+        const housing = new THREE.Mesh(boxGeo, this.trunkMat);
+        housing.position.set(sx * (cx - 0.35), 5.6, sz * cz);
+        interGroup.add(housing);
+
+        // Main highway facing signal LEDs
+        for (let k = 0; k < 3; k++) {
+          const led = new THREE.Mesh(ledGeo, mainLensMats[k]);
+          led.position.set(sx * (cx - 0.35), 5.95 - k * 0.35, sz * (cz - 0.22));
+          if (sz === -1) led.rotation.y = Math.PI;
+          interGroup.add(led);
+        }
+
+        // Perpendicular cross-road signal LEDs (red when main is green/amber, green when main is red!)
+        const sideRed = new THREE.Mesh(ledGeo, this.sigCrossRedMat);
+        sideRed.position.set(sx * (cx - 0.58), 5.88, sz * cz);
+        sideRed.rotation.y = sx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+        interGroup.add(sideRed);
+        const sideGreen = new THREE.Mesh(ledGeo, this.sigCrossGreenMat);
+        sideGreen.position.set(sx * (cx - 0.58), 5.34, sz * cz);
+        sideGreen.rotation.y = sx > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+        interGroup.add(sideGreen);
+      }
+    }
+
+    // 4. Overhead Green Highway Gantry Sign announcing 4-Lane / 8-Lane Express & Cross-Road
+    const spanW = p.width + p.shoulderWidth * 2 + 2.6;
+    const gantryGeo = new THREE.BoxGeometry(spanW, 0.32, 0.32);
+    const legGeo = new THREE.BoxGeometry(0.32, 7.6, 0.32);
+    const signTex = this.createHighwayGantryTexture(p.width >= 20 ? '8-LANE EXPRESS' : '4-LANE HIGHWAY', '← 4-LANE CROSS RD →');
+    const signGeo = new THREE.PlaneGeometry(Math.min(11.5, spanW * 0.65), 1.9);
+    const signMat = new THREE.MeshBasicMaterial({ map: signTex, side: THREE.DoubleSide });
+    geometries.push(gantryGeo, legGeo, signGeo);
+    materials.push(signMat);
+    textures.push(signTex);
+
+    const gz = -(crossW * 0.5 + 12.0);
+    const beam = new THREE.Mesh(gantryGeo, this.railMat);
+    beam.position.set(0, 7.5, gz);
+    const legL = new THREE.Mesh(legGeo, this.railMat);
+    legL.position.set(-spanW * 0.5, 3.8, gz);
+    const legR = new THREE.Mesh(legGeo, this.railMat);
+    legR.position.set(spanW * 0.5, 3.8, gz);
+    const board = new THREE.Mesh(signGeo, signMat);
+    board.position.set(0, 7.65, gz - 0.2);
+    board.rotation.y = Math.PI; // Face approaching drivers with crisp un-mirrored text
+    interGroup.add(beam, legL, legR, board);
+
+    group.add(interGroup);
+  }
+
+  private createHighwayGantryTexture(line1: string, line2: string): THREE.Texture {
+    if (typeof document === 'undefined') {
+      const tex = new THREE.DataTexture(new Uint8Array([16, 108, 66, 255]), 1, 1);
+      tex.needsUpdate = true;
+      return tex;
+    }
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#0d5e3a';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = '#f1f5f9';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(6, 6, 500, 116);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 40px system-ui, Segoe UI, sans-serif';
+    ctx.fillText(line1, 256, 46);
+    ctx.font = 'bold 26px system-ui, Segoe UI, sans-serif';
+    ctx.fillStyle = '#e2f8ec';
+    ctx.fillText(line2, 256, 90);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   private buildTerrainChunk(cx: number, cz: number, lod: TerrainLODLevel): TerrainChunk {
@@ -1152,6 +1382,28 @@ export class WorldStreamer {
     return { key, cx, cz, lod, group, geometries, instancedMeshes };
   }
 
+  private filterOffCrossRoads(
+    items: Array<{ x: number; y: number; z: number; yaw: number; scale: number }>,
+    startX: number,
+    startZ: number,
+    widthMargin: number,
+  ): Array<{ x: number; y: number; z: number; yaw: number; scale: number }> {
+    return items.filter((p) => {
+      const wx = startX + p.x;
+      const wz = startZ + p.z;
+      const near = this.roadIndex.queryNearest(wx, wz);
+      if (!near) return true;
+      return !isPointInsideCrossRoad(
+        wx,
+        wz,
+        (s) => this.spline.sampleAtS(s),
+        near.sample.s,
+        widthMargin,
+        14,
+      );
+    });
+  }
+
   private populateChunkProps(
     group: THREE.Group,
     startX: number,
@@ -1165,21 +1417,27 @@ export class WorldStreamer {
     const densityMult = this.preset.treeDensityScale;
     if (densityMult <= 0) return;
 
-    const roadClearance = b.roadWidth * 0.5 + b.shoulderWidth + 4.8;
+    const maxHalfW = ROAD_8_LANE_WIDTH_M * 0.5;
+    const roadClearance = maxHalfW + b.shoulderWidth + 4.2;
     const halfSize = TERRAIN_CHUNK_SIZE * 0.5;
 
     // 1. Trees (full multi-part geometry in LOD 0/1, ultra-light silhouette in LOD 2)
     const treeCount = Math.floor((lod === 2 ? 22 : 42) * b.treeDensity * densityMult);
-    const trees = generateChunkPropPlacements(
-      this.terrain,
+    const trees = this.filterOffCrossRoads(
+      generateChunkPropPlacements(
+        this.terrain,
+        startX,
+        startZ,
+        TERRAIN_CHUNK_SIZE,
+        treeCount,
+        0,
+        roadClearance,
+        9999,
+        b.snowLine + 14,
+      ),
       startX,
       startZ,
-      TERRAIN_CHUNK_SIZE,
-      treeCount,
-      0,
-      roadClearance,
-      9999,
-      b.snowLine + 14,
+      6.5,
     );
 
     if (trees.length > 0) {
@@ -1234,6 +1492,21 @@ export class WorldStreamer {
         this.setInstancedBoundingSphere(spires, halfSize, chunkMidY, halfSize, chunkRadius);
         group.add(trunks, spires);
         instancedOut.push(trunks, spires);
+      } else if (b.treeStyle === 'street' || b.treeStyle === 'broadleaf') {
+        // Real-textured multi-limb Jacaranda trees (replaces blobby spheres in Modern Urban!)
+        const trunks = new THREE.InstancedMesh(this.jacarandaTrunkGeo, this.jacarandaMats.trunkMat, matrices.length);
+        const fronds = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.leavesMat, matrices.length);
+        for (let i = 0; i < matrices.length; i++) {
+          trunks.setMatrixAt(i, matrices[i]);
+          fronds.setMatrixAt(i, matrices[i]);
+        }
+        trunks.instanceMatrix.needsUpdate = true;
+        fronds.instanceMatrix.needsUpdate = true;
+        fronds.castShadow = lod === 0 && this.preset.shadowMapSize >= 1024;
+        this.setInstancedBoundingSphere(trunks, halfSize, chunkMidY + 4, halfSize, chunkRadius + 10);
+        this.setInstancedBoundingSphere(fronds, halfSize, chunkMidY + 7, halfSize, chunkRadius + 12);
+        group.add(trunks, fronds);
+        instancedOut.push(trunks, fronds);
       } else {
         const isPine = b.treeStyle === 'pine';
         const trunks = new THREE.InstancedMesh(this.trunkGeo, this.trunkMat, matrices.length);
@@ -1266,19 +1539,70 @@ export class WorldStreamer {
       }
     }
 
+    // 1b. Accent Jacaranda hero trees lining Alpine, Countryside & Coastal roads
+    if (
+      lod <= 1 &&
+      (b.treeStyle === 'pine' || b.treeStyle === 'cypress' || b.treeStyle === 'palm') &&
+      densityMult > 0
+    ) {
+      const heroTrees = this.filterOffCrossRoads(
+        generateChunkPropPlacements(
+          this.terrain,
+          startX,
+          startZ,
+          TERRAIN_CHUNK_SIZE,
+          Math.max(2, Math.floor(6 * densityMult)),
+          619,
+          roadClearance + 1.5,
+          roadClearance + 65,
+          b.snowLine,
+        ),
+        startX,
+        startZ,
+        7.5,
+      );
+      if (heroTrees.length > 0) {
+        const trunks = new THREE.InstancedMesh(this.jacarandaTrunkGeo, this.jacarandaMats.trunkMat, heroTrees.length);
+        const fronds = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.leavesMat, heroTrees.length);
+        for (let i = 0; i < heroTrees.length; i++) {
+          const p = heroTrees[i];
+          const sc = 0.85 + p.scale * 0.35;
+          this.posScratch.set(p.x, p.y - 0.25, p.z);
+          this.eulerScratch.set(0, p.yaw, 0);
+          this.quatScratch.setFromEuler(this.eulerScratch);
+          this.scaleScratch.set(sc, sc, sc);
+          this.mat4Scratch.compose(this.posScratch, this.quatScratch, this.scaleScratch);
+          trunks.setMatrixAt(i, this.mat4Scratch);
+          fronds.setMatrixAt(i, this.mat4Scratch);
+        }
+        trunks.instanceMatrix.needsUpdate = true;
+        fronds.instanceMatrix.needsUpdate = true;
+        fronds.castShadow = lod === 0 && this.preset.shadowMapSize >= 1024;
+        this.setInstancedBoundingSphere(trunks, halfSize, chunkMidY + 4, halfSize, chunkRadius + 10);
+        this.setInstancedBoundingSphere(fronds, halfSize, chunkMidY + 7, halfSize, chunkRadius + 12);
+        group.add(trunks, fronds);
+        instancedOut.push(trunks, fronds);
+      }
+    }
+
     // 2. Bushes / Shrubs (LOD 0 and LOD 1)
     if (lod <= 1) {
       const bushCount = Math.floor((lod === 0 ? 48 : 20) * b.bushDensity * densityMult);
-      const bushes = generateChunkPropPlacements(
-        this.terrain,
+      const bushes = this.filterOffCrossRoads(
+        generateChunkPropPlacements(
+          this.terrain,
+          startX,
+          startZ,
+          TERRAIN_CHUNK_SIZE,
+          bushCount,
+          101,
+          roadClearance - 1.4,
+          9999,
+          b.snowLine + 6,
+        ),
         startX,
         startZ,
-        TERRAIN_CHUNK_SIZE,
-        bushCount,
-        101,
-        roadClearance - 1.4,
-        9999,
-        b.snowLine + 6,
+        4.5,
       );
       if (bushes.length > 0) {
         const bushMesh = new THREE.InstancedMesh(this.bushGeo, this.bushMat, bushes.length);
@@ -1301,16 +1625,21 @@ export class WorldStreamer {
     // 3. Instanced Wind-Sway Grass Tufts (LOD 0 only, gated by quality tier)
     if (lod === 0 && this.preset.grassEnabled && b.grassDensity > 0) {
       const grassCount = Math.floor(240 * b.grassDensity * Math.min(1.3, densityMult));
-      const grass = generateChunkPropPlacements(
-        this.terrain,
+      const grass = this.filterOffCrossRoads(
+        generateChunkPropPlacements(
+          this.terrain,
+          startX,
+          startZ,
+          TERRAIN_CHUNK_SIZE,
+          grassCount,
+          211,
+          ROAD_8_LANE_WIDTH_M * 0.5 + b.shoulderWidth + 0.8,
+          9999,
+          b.snowLine + 2,
+        ),
         startX,
         startZ,
-        TERRAIN_CHUNK_SIZE,
-        grassCount,
-        211,
-        b.roadWidth * 0.5 + b.shoulderWidth + 0.5,
-        9999,
-        b.snowLine + 2,
+        3.5,
       );
       if (grass.length > 0) {
         const grassMesh = new THREE.InstancedMesh(this.grassGeo, this.grassMat, grass.length);
@@ -1332,16 +1661,21 @@ export class WorldStreamer {
 
     // 4. Boulders / Rocks
     const rockCount = Math.floor((lod === 2 ? 6 : 16) * b.rockDensity * Math.max(0.5, densityMult));
-    const rocks = generateChunkPropPlacements(
-      this.terrain,
+    const rocks = this.filterOffCrossRoads(
+      generateChunkPropPlacements(
+        this.terrain,
+        startX,
+        startZ,
+        TERRAIN_CHUNK_SIZE,
+        rockCount,
+        307,
+        roadClearance - 1.2,
+        9999,
+        9999,
+      ),
       startX,
       startZ,
-      TERRAIN_CHUNK_SIZE,
-      rockCount,
-      307,
-      roadClearance - 1.2,
-      9999,
-      9999,
+      4.5,
     );
     if (rocks.length > 0) {
       const rockMesh = new THREE.InstancedMesh(this.rockGeo, this.rockMat, rocks.length);
@@ -1362,24 +1696,34 @@ export class WorldStreamer {
       instancedOut.push(rockMesh);
     }
 
-    // 5. Distinct Biome Landmarks & Architecture (Chalets / Lighthouses / Windmills / Mesas / Skyscrapers)
+    // 5. Distinct Biome Landmarks & Uploaded City/Village Building Pack
     const lmTarget =
       b.landmarkKind === 'skyscraper'
-        ? Math.floor((lod === 2 ? 4 : 9) * b.landmarkDensity * Math.max(0.6, densityMult))
+        ? Math.floor((lod === 2 ? 4 : 7) * b.landmarkDensity * Math.max(0.6, densityMult))
         : Math.floor((lod === 2 ? 1 : 2) * b.landmarkDensity * Math.max(0.6, densityMult));
-    const lmClearance = b.landmarkKind === 'skyscraper' ? b.roadWidth * 0.5 + b.shoulderWidth + 14 : roadClearance + 14;
+    const lmClearance = b.landmarkKind === 'skyscraper' ? ROAD_8_LANE_WIDTH_M * 0.5 + b.shoulderWidth + 28 : roadClearance + 14;
+
+    // Populate uploaded low-poly OBJ buildings (Hospital, Bank, Shop, Flats, Houses)
+    if (this.buildingPack) {
+      this.populateBuildingPackProps(group, startX, startZ, lod, chunkMidY, chunkRadius, instancedOut);
+    }
 
     if (lmTarget > 0) {
-      const landmarks = generateChunkPropPlacements(
-        this.terrain,
+      const landmarks = this.filterOffCrossRoads(
+        generateChunkPropPlacements(
+          this.terrain,
+          startX,
+          startZ,
+          TERRAIN_CHUNK_SIZE,
+          lmTarget,
+          509,
+          lmClearance,
+          9999,
+          b.snowLine + 40,
+        ),
         startX,
         startZ,
-        TERRAIN_CHUNK_SIZE,
-        lmTarget,
-        509,
-        lmClearance,
-        9999,
-        b.snowLine + 40,
+        b.landmarkKind === 'skyscraper' ? 28.0 : 12.0,
       );
       if (landmarks.length > 0) {
         if (b.landmarkKind === 'skyscraper') {
@@ -1388,7 +1732,7 @@ export class WorldStreamer {
             const p = landmarks[i];
             const w = 14 + p.scale * 12;
             const d = 14 + ((i * 7) % 10) * 1.4;
-            const h = 26 + p.scale * 48 + (i % 3) * 18;
+            const h = 28 + p.scale * 52 + (i % 3) * 18;
             this.posScratch.set(p.x, p.y - 0.5, p.z);
             this.eulerScratch.set(0, Math.round(p.yaw / (Math.PI * 0.5)) * (Math.PI * 0.5), 0);
             this.quatScratch.setFromEuler(this.eulerScratch);
@@ -1399,7 +1743,7 @@ export class WorldStreamer {
           this.setInstancedBoundingSphere(towers, halfSize, chunkMidY + 32, halfSize, chunkRadius + 40);
           group.add(towers);
           instancedOut.push(towers);
-        } else if (b.landmarkKind === 'chalet') {
+        } else if (b.landmarkKind === 'chalet' && !this.buildingPack) {
           const walls = new THREE.InstancedMesh(this.chaletBodyGeo, this.chaletWallMat, landmarks.length);
           const roofs = new THREE.InstancedMesh(this.chaletRoofGeo, this.chaletRoofMat, landmarks.length);
           for (let i = 0; i < landmarks.length; i++) {
@@ -1467,6 +1811,163 @@ export class WorldStreamer {
     }
   }
 
+  /**
+   * Places instanced buildings from the uploaded OBJ pack (Hospital, Bank, Shop, Flats, Houses)
+   * with road clearance, overlap spacing checks, and slope checks so they sit flush on terrain.
+   */
+  private populateBuildingPackProps(
+    group: THREE.Group,
+    startX: number,
+    startZ: number,
+    lod: TerrainLODLevel,
+    chunkMidY: number,
+    chunkRadius: number,
+    instancedOut: THREE.InstancedMesh[],
+  ): void {
+    const pack = this.buildingPack;
+    if (!pack) return;
+    const b = this.biome;
+    const halfSize = TERRAIN_CHUNK_SIZE * 0.5;
+    const densityMult = this.preset.treeDensityScale;
+
+    let pool: BuildingKind[];
+    let targetCount: number;
+    const maxHalfW = ROAD_8_LANE_WIDTH_M * 0.5;
+    let minRoadClearance = maxHalfW + b.shoulderWidth + 10;
+
+    switch (b.landmarkKind) {
+      case 'skyscraper': // Modern Urban: full district with Hospital, Bank, Shop, Flats & Houses
+        pool = ['hospital', 'hospital', 'bank', 'shop', 'shop', 'flat', 'flat2', 'flat', 'house', 'house2', 'house3', 'house4', 'house5'];
+        targetCount = Math.floor((lod === 2 ? 6 : 16) * Math.max(0.7, densityMult));
+        minRoadClearance = maxHalfW + b.shoulderWidth + 8;
+        break;
+      case 'chalet': // Alpine Mountains: mountain village replacing boxy chalets
+        pool = ['house', 'house2', 'house3', 'house4', 'house5', 'shop', 'flat'];
+        targetCount = Math.floor((lod === 2 ? 2 : 7) * Math.max(0.65, densityMult));
+        minRoadClearance = maxHalfW + b.shoulderWidth + 10;
+        break;
+      case 'windmill': // European Countryside: cozy village houses, shops & banks
+        pool = ['house', 'house2', 'house3', 'house4', 'house5', 'shop', 'bank'];
+        targetCount = Math.floor((lod === 2 ? 2 : 7) * Math.max(0.65, densityMult));
+        minRoadClearance = maxHalfW + b.shoulderWidth + 10;
+        break;
+      case 'lighthouse': // Coastal Highway: beachside shops & cottages
+        pool = ['shop', 'house', 'house2', 'house4', 'house5'];
+        targetCount = Math.floor((lod === 2 ? 1 : 4) * Math.max(0.6, densityMult));
+        minRoadClearance = maxHalfW + b.shoulderWidth + 11;
+        break;
+      case 'mesa_arch': // Desert: sparse roadside diner/shop & outpost houses
+        pool = ['shop', 'house4', 'house2'];
+        targetCount = lod === 2 ? 0 : 2;
+        minRoadClearance = maxHalfW + b.shoulderWidth + 12;
+        break;
+      default: // Tropical jungle stays mostly natural
+        pool = ['shop', 'house2'];
+        targetCount = lod === 2 ? 0 : 1;
+        minRoadClearance = maxHalfW + b.shoulderWidth + 12;
+        break;
+    }
+
+    if (targetCount <= 0) return;
+
+    const candidates = generateChunkPropPlacements(
+      this.terrain,
+      startX,
+      startZ,
+      TERRAIN_CHUNK_SIZE,
+      targetCount * 2,
+      733,
+      minRoadClearance,
+      b.landmarkKind === 'skyscraper' ? 140 : 110,
+      b.snowLine + 12,
+    );
+    if (candidates.length === 0) return;
+
+    const placed: Array<{ x: number; z: number; r: number }> = [];
+    const buckets = new Map<string, { kind: BuildingKind; palette: BuildingPaletteId; mats: THREE.Matrix4[] }>();
+    let spawned = 0;
+
+    for (let i = 0; i < candidates.length && spawned < targetCount; i++) {
+      const p = candidates[i];
+      const wx = startX + p.x;
+      const wz = startZ + p.z;
+
+      // Reject buildings blocking any connected 4-lane cross-road corridor
+      const nearest = this.roadIndex.queryNearest(wx, wz);
+      if (
+        nearest &&
+        (isInsideIntersectionOpening(nearest.sample.s, 14.0) ||
+          isPointInsideCrossRoad(wx, wz, (s) => this.spline.sampleAtS(s), nearest.sample.s, 11.5, 16))
+      ) {
+        continue;
+      }
+
+      // Reject steep slopes so houses never perch unnaturally on cliffs
+      const hL = this.terrain.sample(wx - 4, wz).height;
+      const hR = this.terrain.sample(wx + 4, wz).height;
+      const hD = this.terrain.sample(wx, wz - 4).height;
+      const hU = this.terrain.sample(wx, wz + 4).height;
+      const maxDiff = Math.max(Math.abs(hL - hR), Math.abs(hD - hU));
+      if (maxDiff > (b.landmarkKind === 'skyscraper' ? 3.5 : 4.2)) continue;
+
+      const pickHash = hash2D(Math.floor(wx * 0.37) + i, Math.floor(wz * 0.37), this.terrain.seed + 881);
+      const kind = pool[Math.floor(pickHash * pool.length) % pool.length];
+      const spec = BUILDING_MODEL_SPECS[kind];
+
+      // Prevent building-to-building overlap
+      let overlaps = false;
+      for (let j = 0; j < placed.length; j++) {
+        const q = placed[j];
+        const minD = spec.footprintRadius + q.r + 3.0;
+        const dx = p.x - q.x;
+        const dz = p.z - q.z;
+        if (dx * dx + dz * dz < minD * minD) {
+          overlaps = true;
+          break;
+        }
+      }
+      if (overlaps) continue;
+      placed.push({ x: p.x, z: p.z, r: spec.footprintRadius });
+
+      const palHash = hash2D(Math.floor(wx * 0.51), Math.floor(wz * 0.51) + i, this.terrain.seed + 443);
+      const palette = spec.palettes[Math.floor(palHash * spec.palettes.length) % spec.palettes.length];
+
+      // Orient building cleanly toward the nearest road point!
+      const yaw = nearest ? Math.atan2(nearest.sample.x - wx, nearest.sample.z - wz) : p.yaw;
+      const sc = spec.scale * (0.9 + (p.scale - 0.8) * 0.25);
+
+      this.posScratch.set(p.x, p.y - spec.sinkY, p.z);
+      this.eulerScratch.set(0, yaw, 0);
+      this.quatScratch.setFromEuler(this.eulerScratch);
+      this.scaleScratch.set(sc, sc, sc);
+      const mat4 = new THREE.Matrix4().compose(this.posScratch, this.quatScratch, this.scaleScratch);
+
+      const bucketKey = `${kind}:${palette}`;
+      let bucket = buckets.get(bucketKey);
+      if (!bucket) {
+        bucket = { kind, palette, mats: [] };
+        buckets.set(bucketKey, bucket);
+      }
+      bucket.mats.push(mat4);
+      spawned++;
+    }
+
+    for (const bucket of buckets.values()) {
+      const geo = pack.geometries[bucket.kind];
+      const mat = pack.materials[bucket.palette];
+      const im = new THREE.InstancedMesh(geo, mat, bucket.mats.length);
+      for (let i = 0; i < bucket.mats.length; i++) {
+        im.setMatrixAt(i, bucket.mats[i]);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.castShadow = lod === 0 && this.preset.shadowMapSize >= 1024;
+      im.receiveShadow = true;
+      this.setInstancedBoundingSphere(im, halfSize, chunkMidY + 10, halfSize, chunkRadius + 24);
+      group.add(im);
+      instancedOut.push(im);
+    }
+  }
+
   public getActiveChunkCount(): number {
     return this.terrainChunks.size + this.roadChunks.size;
   }
@@ -1502,6 +2003,7 @@ export class WorldStreamer {
   }
 
   public dispose(): void {
+    this.isDisposed = true;
     this.clearChunks();
     if (this.waterMesh) {
       this.root.remove(this.waterMesh);
@@ -1531,6 +2033,11 @@ export class WorldStreamer {
     this.streetLampMat.dispose();
     this.lampPoolMat.dispose();
     this.lampPoolTex.dispose();
+    this.sigMainRedMat.dispose();
+    this.sigMainAmberMat.dispose();
+    this.sigMainGreenMat.dispose();
+    this.sigCrossRedMat.dispose();
+    this.sigCrossGreenMat.dispose();
     for (const pl of this.lampLights) {
       pl.parent?.remove(pl);
     }
@@ -1542,6 +2049,9 @@ export class WorldStreamer {
     this.palmCanopyGeo.dispose();
     this.cypressGeo.dispose();
     this.treeLodGeo.dispose();
+    this.jacarandaTrunkGeo.dispose();
+    this.jacarandaCanopyGeo.dispose();
+    this.jacarandaMats.dispose();
     this.cactusGeo.dispose();
     this.bushGeo.dispose();
     this.grassGeo.dispose();

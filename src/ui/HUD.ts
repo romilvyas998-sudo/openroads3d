@@ -21,6 +21,10 @@ export interface HUDCallbacks {
   onInteract: () => void;
   onCycleCamera: () => void;
   onCycleHeadlights: () => void;
+  onToggleDayNight: () => void;
+  onTurnLeftSignal: () => void;
+  onTurnRightSignal: () => void;
+  onToggleHazards: () => void;
   onResetToRoad: () => void;
   onRandomSeed: () => void;
   onCalibrateGyro: () => void;
@@ -43,6 +47,10 @@ export class HUD {
   private exitCarBtn!: HTMLButtonElement;
   private interactPillEl!: HTMLElement;
   private lightsBtn!: HTMLButtonElement;
+  private dayNightBtn!: HTMLButtonElement;
+  private sigLeftBtn!: HTMLButtonElement;
+  private sigRightBtn!: HTMLButtonElement;
+  private sigHazardBtn!: HTMLButtonElement;
   private camBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
   private installBtn!: HTMLButtonElement;
@@ -105,6 +113,7 @@ export class HUD {
           <button id="btn-autodrive" class="hud-pill" type="button" title="Toggle Autodrive (F)">Autodrive</button>
           <button id="btn-camera" class="hud-pill" type="button" title="Cycle Camera (C)">Chase</button>
           <button id="btn-lights" class="hud-pill" type="button" title="Headlights (L)">Lights</button>
+          <button id="btn-day-night" class="hud-pill" type="button" title="Switch Day / Night Mode (T)">Night</button>
           <button id="btn-reset" class="hud-pill" type="button" title="Reset to Road (R)">Reset</button>
         </div>
         <div class="hud-group">
@@ -130,6 +139,11 @@ export class HUD {
       </div>
 
       <div class="hud-cluster">
+        <div class="signal-strip" aria-label="Turn signals">
+          <button id="btn-sig-left" class="sig-btn" type="button" title="Left Turn Signal (Q / [)">&#9664;</button>
+          <button id="btn-sig-haz" class="sig-btn hazard" type="button" title="Hazard Lights (B)">&#9888;</button>
+          <button id="btn-sig-right" class="sig-btn" type="button" title="Right Turn Signal (Y / ])">&#9654;</button>
+        </div>
         <div id="damage-val" class="damage-chip hidden" title="Vehicle Integrity (Press R to Repair & Reset)">100%</div>
         <div class="rpm-bar-wrap">
           <div class="status-dots">
@@ -426,6 +440,10 @@ export class HUD {
     this.interactPillEl = this.q('#interaction-prompt');
     this.camBtn = this.q('#btn-camera');
     this.lightsBtn = this.q('#btn-lights');
+    this.dayNightBtn = this.q('#btn-day-night');
+    this.sigLeftBtn = this.q('#btn-sig-left');
+    this.sigHazardBtn = this.q('#btn-sig-haz');
+    this.sigRightBtn = this.q('#btn-sig-right');
     this.muteBtn = this.q('#btn-mute');
     this.installBtn = this.q('#btn-install');
 
@@ -459,6 +477,10 @@ export class HUD {
     this.exitCarBtn.addEventListener('click', () => this.callbacks.onInteract());
     this.camBtn.addEventListener('click', () => this.callbacks.onCycleCamera());
     this.lightsBtn.addEventListener('click', () => this.callbacks.onCycleHeadlights());
+    this.dayNightBtn.addEventListener('click', () => this.callbacks.onToggleDayNight());
+    this.sigLeftBtn.addEventListener('click', () => this.callbacks.onTurnLeftSignal());
+    this.sigHazardBtn.addEventListener('click', () => this.callbacks.onToggleHazards());
+    this.sigRightBtn.addEventListener('click', () => this.callbacks.onTurnRightSignal());
     this.q('#btn-reset').addEventListener('click', () => this.callbacks.onResetToRoad());
     this.interactPillEl.addEventListener('click', () => this.callbacks.onInteract());
     this.q('#btn-fullscreen').addEventListener('click', () => this.callbacks.onToggleFullscreen());
@@ -751,6 +773,20 @@ export class HUD {
       const el = chip as HTMLButtonElement;
       el.classList.toggle('active', el.dataset.tier === s.qualityTier);
     });
+  }
+
+  public setDayNightState(isDark: boolean): void {
+    const label = isDark ? 'Night' : 'Day';
+    if (this.dayNightBtn.textContent !== label) {
+      this.dayNightBtn.textContent = label;
+    }
+    this.dayNightBtn.classList.toggle('active', !isDark);
+  }
+
+  public setTurnSignalUI(mode: 'off' | 'left' | 'right' | 'hazard', blinkOn: boolean): void {
+    this.sigLeftBtn.classList.toggle('blinking', blinkOn && (mode === 'left' || mode === 'hazard'));
+    this.sigRightBtn.classList.toggle('blinking', blinkOn && (mode === 'right' || mode === 'hazard'));
+    this.sigHazardBtn.classList.toggle('blinking-haz', blinkOn && mode === 'hazard');
   }
 
   public setDamageHealth(health: number): void {

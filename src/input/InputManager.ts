@@ -33,6 +33,9 @@ export interface InputActionCallbacks {
   onInteract: () => void; // E key / Android Enter-Exit button
   onCycleCamera: () => void;
   onCycleHeadlights: () => void;
+  onTurnLeftSignal?: () => void;
+  onTurnRightSignal?: () => void;
+  onToggleHazards?: () => void;
   onResetToRoad: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -149,6 +152,9 @@ export class InputManager {
     else if (code === 'KeyE') this.callbacks.onInteract();
     else if (code === 'KeyC') this.callbacks.onCycleCamera();
     else if (code === 'KeyL') this.callbacks.onCycleHeadlights();
+    else if (code === 'KeyQ' || code === 'BracketLeft') this.callbacks.onTurnLeftSignal?.();
+    else if (code === 'KeyY' || code === 'BracketRight') this.callbacks.onTurnRightSignal?.();
+    else if (code === 'KeyB') this.callbacks.onToggleHazards?.();
     else if (code === 'KeyR') this.callbacks.onResetToRoad();
     else if (code === 'Escape' || code === 'KeyP') this.callbacks.onTogglePause();
     else if (code === 'KeyM') this.callbacks.onToggleMute();

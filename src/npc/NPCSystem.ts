@@ -330,14 +330,21 @@ export class NPCSystem {
       }
 
       const sample = spline.sampleAtS(p.s);
+      // Always keep pedestrians safely on the outer sidewalk/shoulder outside dynamic 4-lane / 8-lane asphalt!
+      const minSafeLat = sample.width * 0.5 + sample.shoulderWidth + 1.15;
+      const sideSign = p.baseLat >= 0 ? 1 : -1;
+      const safeBaseLat = sideSign * Math.max(Math.abs(p.baseLat), minSafeLat);
       const wx = sample.x + sample.rx * p.currentLat;
       const wz = sample.z + sample.rz * p.currentLat;
       const lx = wx - originX;
       const lz = wz - originZ;
 
       const distToCar = Math.hypot(lx - vehicleLocalX, lz - vehicleLocalZ);
-      const desiredLat = computePedestrianTargetLat(p.baseLat, distToCar, vehicleSpeedMs, hornActive);
+      const desiredLat = computePedestrianTargetLat(safeBaseLat, distToCar, vehicleSpeedMs, hornActive);
       p.currentLat = damp(p.currentLat, desiredLat, 4.5, dt);
+      if (Math.abs(p.currentLat) < minSafeLat - 0.15) {
+        p.currentLat = sideSign * minSafeLat;
+      }
 
       const finalWx = sample.x + sample.rx * p.currentLat;
       const finalWz = sample.z + sample.rz * p.currentLat;

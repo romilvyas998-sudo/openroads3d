@@ -20,7 +20,7 @@ import {
 } from '@/rendering/TextureCompression';
 import { createProceduralTextures, type ProceduralTextureSet } from '@/rendering/ProceduralTextures';
 import { SkyAtmosphere } from '@/rendering/SkyAtmosphere';
-import { CUSTOM_HDRI_PATH } from '@/rendering/HdriEnvironment';
+import { CUSTOM_DAY_HDRI_PATH, CUSTOM_HDRI_PATH } from '@/rendering/HdriEnvironment';
 import { ShadowRig } from '@/rendering/ShadowRig';
 import { WeatherFX } from '@/rendering/WeatherFX';
 import { WorldStreamer } from '@/world/WorldStreamer';
@@ -28,11 +28,12 @@ import { BIOMES } from '@/world/terrain/BiomeRegistry';
 import { BiomeManager } from '@/world/terrain/BiomeManager';
 import { PhysicsWorld } from '@/physics/PhysicsWorld';
 import { RoadColliderManager } from '@/physics/RoadColliderManager';
+import { ROAD_4_LANE_WIDTH_M, isPointInsideCrossRoad } from '@/world/road/RoadNetwork';
 import { SURFACES } from '@/physics/SurfaceTypes';
 import { CrashPhysics, type CrashEvent } from '@/physics/CrashPhysics';
 import { VEHICLE_SPECS, type VehicleId } from '@/vehicle/VehicleRegistry';
 import { VehicleController, type VehicleControlInput } from '@/vehicle/VehicleController';
-import { VehicleRig } from '@/vehicle/VehicleRig';
+import { VehicleRig, type TurnSignalMode } from '@/vehicle/VehicleRig';
 import { AutodriveController } from '@/vehicle/AutodriveController';
 import { VehicleCamera } from '@/camera/VehicleCamera';
 import { CharacterCamera } from '@/camera/CharacterCamera';
@@ -103,6 +104,7 @@ export class GameApp {
   private activePreset: QualityPreset = QUALITY_PRESETS.medium;
   private texCompression: CompressedTextureCapabilities = detectCompressedTextureFormats(null);
   private headlightsMode: 0 | 1 | 2 = 1;
+  private turnSignalMode: TurnSignalMode = 'off';
   private lastHornActive = false;
   private userToggledLights = false;
   private elapsedTime = 0;
@@ -231,8 +233,9 @@ export class GameApp {
     );
 
     this.sky = new SkyAtmosphere(this.backend.renderer, this.scene, biome);
-    // Load optional user .hdr file from public/hdri/ if CUSTOM_HDRI_PATH is set
+    // Load night & day .hdr files from public/hdri/ (Aarfontein Night 2K & Spruit Sunrise 2K!)
     void this.sky.loadCustomHdri(CUSTOM_HDRI_PATH);
+    void this.sky.loadDayHdri(CUSTOM_DAY_HDRI_PATH);
     this.shadowRig = new ShadowRig(this.sky.sunLight);
     this.shadowRig.configure(this.activePreset.shadowMapSize, this.activePreset.shadowRangeM);
 
@@ -249,7 +252,17 @@ export class GameApp {
       const near = this.world.roadIndex.queryNearest(wx, wz);
       if (!near) return this.vehicle.biomeOffRoadGrip < 0.5 ? 'snow' : 'grass';
       const halfRoad = near.sample.width * 0.5;
-      if (near.distance <= halfRoad + 0.15) {
+      if (
+        near.distance <= halfRoad + 0.15 ||
+        isPointInsideCrossRoad(
+          wx,
+          wz,
+          (s) => this.world.spline.sampleAtS(s),
+          near.sample.s,
+          0.4,
+          0,
+        )
+      ) {
         return this.settings.weather === 'rain' ? 'wet_asphalt' : 'asphalt';
       }
       if (near.distance <= halfRoad + near.sample.shoulderWidth + 0.4) {
@@ -326,6 +339,9 @@ export class GameApp {
       onInteract: () => this.handleInteract(),
       onCycleCamera: () => this.cycleCamera(),
       onCycleHeadlights: () => this.cycleHeadlights(),
+      onTurnLeftSignal: () => this.toggleTurnSignal('left'),
+      onTurnRightSignal: () => this.toggleTurnSignal('right'),
+      onToggleHazards: () => this.toggleTurnSignal('hazard'),
       onResetToRoad: () => this.resetVehicleToRoad(),
       onTogglePause: () => this.hud.toggleDrawer(),
       onToggleMute: () => this.updateSettings({ muted: !this.settings.muted }),
@@ -350,6 +366,10 @@ export class GameApp {
       onInteract: () => this.handleInteract(),
       onCycleCamera: () => this.cycleCamera(),
       onCycleHeadlights: () => this.cycleHeadlights(),
+      onToggleDayNight: () => this.toggleDayNight(),
+      onTurnLeftSignal: () => this.toggleTurnSignal('left'),
+      onTurnRightSignal: () => this.toggleTurnSignal('right'),
+      onToggleHazards: () => this.toggleTurnSignal('hazard'),
       onResetToRoad: () => this.resetVehicleToRoad(),
       onRandomSeed: () => this.updateSettings({ seed: Math.floor(Math.random() * 999999) + 1 }),
       onCalibrateGyro: () => {
@@ -586,8 +606,10 @@ export class GameApp {
   }
 
   private resetVehicleToRoad(): void {
-    this.colliders.update(this.currentRoadS);
-    this.placeVehicleOnRoad(Math.max(12, this.currentRoadS));
+    const targetS = Math.max(12, this.currentRoadS);
+    this.colliders.update(targetS);
+    this.trafficSystem.clearZone(targetS, 32);
+    this.placeVehicleOnRoad(targetS);
     this.crashPhysics.resetDamage();
     this.vehicleRig.applyDamageVisuals(0, 0, 0, 0, false, false);
     this.hud.setDamageHealth(100);
@@ -612,7 +634,9 @@ export class GameApp {
     this.cameraMgr.addShake(ev.severity);
     this.input.triggerHaptic(Math.min(1, ev.severity), ev.severity * 0.85, 160);
     try {
-      navigator.vibrate?.(Math.round(50 + ev.severity * 110));
+      if (typeof navigator !== 'undefined' && navigator.userActivation?.hasBeenActive) {
+        navigator.vibrate?.(Math.round(50 + ev.severity * 110));
+      }
     } catch {
       // Ignore vibration blocks on unsupported browsers
     }
@@ -643,6 +667,23 @@ export class GameApp {
     const next = this.cameraMgr.cycleMode();
     this.updateSettings({ cameraMode: next }, true);
     this.hud.showToast(`Camera: ${next.charAt(0).toUpperCase() + next.slice(1)}`);
+  }
+
+  private toggleDayNight(): void {
+    const currentlyDay = this.settings.timeOfDay >= 6.4 && this.settings.timeOfDay <= 18.8;
+    const nextTime = currentlyDay ? 20.4 : 12.5;
+    this.userToggledLights = false;
+    this.updateSettings({ timeOfDay: nextTime }, true);
+    this.hud.showToast(currentlyDay ? 'Night mode · Neon ON' : 'Day mode · Neon OFF');
+  }
+
+  private toggleTurnSignal(mode: Exclude<TurnSignalMode, 'off'>): void {
+    this.turnSignalMode = this.turnSignalMode === mode ? 'off' : mode;
+    this.vehicleRig.setTurnSignal(this.turnSignalMode);
+    if (this.turnSignalMode === 'left') this.hud.showToast('Left turn signal ON (Q / [)');
+    else if (this.turnSignalMode === 'right') this.hud.showToast('Right turn signal ON (Y / ])');
+    else if (this.turnSignalMode === 'hazard') this.hud.showToast('Hazard lights ON (B)');
+    else this.hud.showToast('Turn signals OFF');
   }
 
   private cycleHeadlights(): void {
@@ -968,8 +1009,16 @@ export class GameApp {
     // Track nearest point along endless road spine
     const closest = this.world.spline.findClosestPoint(wx, wz, this.currentRoadS, 60);
     this.currentRoadS = closest.sample.s;
-    this.currentRoadHalfW = closest.sample.width * 0.5;
-    this.currentRoadDist = closest.distance;
+    const onCrossRoad = isPointInsideCrossRoad(
+      wx,
+      wz,
+      (s) => this.world.spline.sampleAtS(s),
+      closest.sample.s,
+      0.4,
+      0,
+    );
+    this.currentRoadHalfW = onCrossRoad ? ROAD_4_LANE_WIDTH_M * 0.5 : closest.sample.width * 0.5;
+    this.currentRoadDist = onCrossRoad ? 0 : closest.distance;
 
     // Auto-recover gently if player ever falls far beneath terrain/ocean
     if (this.vehicle.currPos.y < closest.sample.y - 38) {
@@ -1016,7 +1065,8 @@ export class GameApp {
     }
     this.lastInputState = this.vehicleControlScratch;
 
-    // Step 2-way highway traffic (kinematic colliders synced inside fixed physics step!)
+    // Step 2-way highway traffic (obeys cycling red/amber/green traffic signals at intersections!)
+    const mainSignal = this.world.updateTrafficSignals(this.elapsedTime);
     const closestPlayer = this.world.spline.findClosestPoint(wx, wz, this.currentRoadS, 40);
     const lightsActiveNow = this.settings.timeOfDay < 6.4 || this.settings.timeOfDay > 18.8 || this.settings.weather === 'rain' || this.settings.weather === 'fog';
     this.trafficSystem.update(
@@ -1028,6 +1078,11 @@ export class GameApp {
       this.vehicle.speedMs,
       closestPlayer.lateralOffset,
       lightsActiveNow,
+      (ev) => {
+        this.crashPhysics.spawnImpactBurst(ev.x, ev.y, ev.z, ev.severity);
+        this.audio.playCrash(ev.severity * 0.72);
+      },
+      mainSignal,
     );
 
     // Step custom vehicle physics + Rapier rigid body world
@@ -1058,19 +1113,29 @@ export class GameApp {
       this.leftVecScratch.z,
       this.vehicle.spec.chassisHalfExtents.x,
       this.vehicle.spec.chassisHalfExtents.z,
+      this.vehicle.spec.massKg,
     );
     if (hitTraffic) {
+      // Separate overlapping chassis cleanly so cars never stick together after low-speed hits
+      this.vehicle.body.setTranslation(
+        { x: bodyTNow.x + hitTraffic.sepX, y: bodyTNow.y, z: bodyTNow.z + hitTraffic.sepZ },
+        true,
+      );
       this.vehicle.body.setLinvel(
         {
           x: linVel.x + hitTraffic.recoilVx,
-          y: Math.max(linVel.y, hitTraffic.severity * 2.1),
+          y: Math.max(linVel.y, hitTraffic.severity * 1.9),
           z: linVel.z + hitTraffic.recoilVz,
         },
         true,
       );
       const angVel = this.vehicle.body.angvel();
       this.vehicle.body.setAngvel(
-        { x: angVel.x, y: angVel.y + hitTraffic.recoilYawVel, z: angVel.z },
+        {
+          x: angVel.x + hitTraffic.recoilPitchVel,
+          y: angVel.y + hitTraffic.recoilYawVel,
+          z: angVel.z + hitTraffic.recoilRollVel,
+        },
         true,
       );
       const ev = this.crashPhysics.applyCrash(
@@ -1217,16 +1282,20 @@ export class GameApp {
       );
     }
 
-    // Update crash spark bursts & rising damaged-hood steam/smoke (always anchored to the actual vehicle)
+    // Update crash spark bursts, bouncing debris & soft airflow-drifting hood steam/smoke
     this.hoodPosScratch
-      .set(0, 0.56, 1.42)
+      .set(0, 0.62, 1.38)
       .applyQuaternion(this.vehicleRig.root.quaternion)
       .add(this.vehicleRig.root.position);
+    const carVel = this.vehicle.body.linvel();
     this.crashPhysics.updateParticles(
       frameDt,
       this.hoodPosScratch.x,
       this.hoodPosScratch.y,
       this.hoodPosScratch.z,
+      carVel.x,
+      carVel.z,
+      this.vehicleRig.root.position.y,
     );
 
     // Update sky, shadows, water, weather, and chunk streaming
@@ -1240,9 +1309,15 @@ export class GameApp {
     if (!this.userToggledLights) {
       this.headlightsMode = atmo.isDark ? 1 : 0;
     }
+    const neonOn = atmo.isDark;
+    this.vehicleRig.setNeonEnabled(neonOn);
+    this.trafficSystem.setNeonEnabled(neonOn);
     this.world.setNightMode(atmo.isDark);
     this.world.updateStreetLampLights(this.currentRoadS, atmo.isDark);
     this.trafficSystem.updateUnderglowLights(this.carPosScratch.x, this.carPosScratch.z);
+    this.hud.setDayNightState(atmo.isDark);
+    const sigBlinkOn = this.turnSignalMode !== 'off' && Math.floor(this.elapsedTime * 3.2) % 2 === 0;
+    this.hud.setTurnSignalUI(this.turnSignalMode, sigBlinkOn);
     this.shadowRig.update(this.carPosScratch.x, this.carPosScratch.y, this.carPosScratch.z, this.sky.sunDir);
     this.world.updateAtmosphereUniforms(
       this.elapsedTime,

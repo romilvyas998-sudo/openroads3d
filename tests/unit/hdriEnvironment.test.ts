@@ -1,15 +1,26 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
+  CUSTOM_DAY_HDRI_PATH,
   CUSTOM_HDRI_PATH,
   createProceduralNightHdriTexture,
   generateNightHdriPixels,
 } from '@/rendering/HdriEnvironment';
+import { isDaytimeHours } from '@/rendering/SkyAtmosphere';
 import { BIOME_LIST } from '@/world/terrain/BiomeRegistry';
 
 describe('HDRI Night / Evening Environment Lighting', () => {
-  it('exposes CUSTOM_HDRI_PATH pointing to the bundled Aarfontein Night 2K HDR', () => {
+  it('exposes CUSTOM_HDRI_PATH and CUSTOM_DAY_HDRI_PATH pointing to the bundled 2K HDRIs', () => {
     expect(CUSTOM_HDRI_PATH).toBe('/hdri/aarfontein_night_2k.hdr');
+    expect(CUSTOM_DAY_HDRI_PATH).toBe('/hdri/spruit_sunrise_2k.hdr');
+  });
+
+  it('classifies daytime vs night hours cleanly for automatic HDRI and neon switching', () => {
+    expect(isDaytimeHours(12.5)).toBe(true);
+    expect(isDaytimeHours(7.0)).toBe(true);
+    expect(isDaytimeHours(18.0)).toBe(true);
+    expect(isDaytimeHours(20.4)).toBe(false);
+    expect(isDaytimeHours(2.0)).toBe(false);
   });
 
   it('generates valid HDR floating-point equirectangular pixels with bright moon highlights & dark zenith', () => {

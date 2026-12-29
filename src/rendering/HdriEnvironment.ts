@@ -20,6 +20,8 @@ import { clamp, lerp, smoothstep } from '@/core/math/mathUtils';
  * ╚════════════════════════════════════════════════════════════════════════╝
  */
 export const CUSTOM_HDRI_PATH: string | null = '/hdri/aarfontein_night_2k.hdr';
+/** Daytime / sunrise HDRI equirectangular environment (neon lights turn OFF automatically in Day mode). */
+export const CUSTOM_DAY_HDRI_PATH: string | null = '/hdri/spruit_sunrise_2k.hdr';
 
 /**
  * Pure HDRI equirectangular pixel generator producing a rich late-evening / night sky

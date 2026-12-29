@@ -3,10 +3,17 @@ import { clamp, lerp, smoothstep } from '@/core/math/mathUtils';
 import type { WeatherId } from '@/app/AppState';
 import type { BiomeConfig } from '@/world/terrain/BiomeRegistry';
 import {
+  CUSTOM_DAY_HDRI_PATH,
   CUSTOM_HDRI_PATH,
   createProceduralNightHdriTexture,
   loadHdriEnvironment,
 } from './HdriEnvironment';
+
+/** Returns true when timeOfDayHours falls in bright daytime / sunrise mode. */
+export function isDaytimeHours(timeOfDayHours: number): boolean {
+  const h = ((timeOfDayHours % 24) + 24) % 24;
+  return h >= 6.4 && h <= 18.8;
+}
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vWorldDir;
@@ -147,6 +154,7 @@ export class SkyAtmosphere {
   public hdriMode = true;
   public hdriSource: 'custom' | 'procedural' | 'none' = 'none';
   public readonly exposureNight = 0.72;
+  public readonly exposureDay = 1.02;
 
   private readonly uniforms: Record<string, THREE.IUniform>;
   private readonly skyScene = new THREE.Scene();
@@ -157,6 +165,9 @@ export class SkyAtmosphere {
   private envRT: THREE.WebGLRenderTarget | null = null;
   private hdriBgTex: THREE.Texture | null = null;
   private hdriEnvRT: THREE.WebGLRenderTarget | null = null;
+  private dayHdriBgTex: THREE.Texture | null = null;
+  private dayHdriEnvRT: THREE.WebGLRenderTarget | null = null;
+  private activeHdriSlot: 'day' | 'night' | 'none' = 'none';
   private lastPmremKey = '';
 
   private readonly zenithDay = new THREE.Color();
@@ -241,15 +252,52 @@ export class SkyAtmosphere {
     this.applyHdriToScene();
   }
 
+  private applyHdriSlot(slot: 'day' | 'night'): void {
+    if (!this.hdriMode) return;
+    if (slot === 'day' && this.dayHdriBgTex && this.dayHdriEnvRT) {
+      if (this.activeHdriSlot !== 'day') {
+        this.activeHdriSlot = 'day';
+        this.skyMesh.visible = false;
+        this.sceneRef.background = this.dayHdriBgTex;
+        this.sceneRef.environment = this.dayHdriEnvRT.texture;
+      }
+      this.sceneRef.backgroundIntensity = 1.0;
+      this.sceneRef.environmentIntensity = 1.15;
+      this.renderer.toneMappingExposure = this.exposureDay;
+      return;
+    }
+    if (this.hdriBgTex && this.hdriEnvRT) {
+      if (this.activeHdriSlot !== 'night') {
+        this.activeHdriSlot = 'night';
+        this.skyMesh.visible = false;
+        this.sceneRef.background = this.hdriBgTex;
+        this.sceneRef.environment = this.hdriEnvRT.texture;
+      }
+      this.sceneRef.backgroundIntensity = 0.9;
+      this.sceneRef.environmentIntensity = 1.15;
+      this.renderer.toneMappingExposure = this.exposureNight;
+    }
+  }
+
   private applyHdriToScene(): void {
-    if (!this.hdriMode || !this.hdriBgTex || !this.hdriEnvRT) return;
-    this.skyMesh.visible = false;
-    this.sceneRef.background = this.hdriBgTex;
-    this.sceneRef.environment = this.hdriEnvRT.texture;
-    // Let vehicles reflect the night/late-evening sky crisply at lowered exposure
-    this.sceneRef.backgroundIntensity = 0.9;
-    this.sceneRef.environmentIntensity = 1.15;
-    this.renderer.toneMappingExposure = this.exposureNight;
+    this.applyHdriSlot('night');
+  }
+
+  /** Loads the daytime/sunrise `.hdr` file (Spruit Sunrise 2K) for crisp Day Mode reflections & sky. */
+  public async loadDayHdri(path: string | null = CUSTOM_DAY_HDRI_PATH): Promise<'custom' | 'none'> {
+    if (!path) return 'none';
+    const result = await loadHdriEnvironment(this.renderer, path);
+    if (result.source === 'custom') {
+      if (this.dayHdriBgTex) this.dayHdriBgTex.dispose();
+      if (this.dayHdriEnvRT) this.dayHdriEnvRT.dispose();
+      this.dayHdriBgTex = result.backgroundTexture;
+      this.dayHdriEnvRT = result.environmentRenderTarget;
+      this.activeHdriSlot = 'none'; // force clean rebind on next frame if currently daytime
+      return 'custom';
+    }
+    result.backgroundTexture.dispose();
+    result.environmentRenderTarget.dispose();
+    return 'none';
   }
 
   /**
@@ -296,43 +344,83 @@ export class SkyAtmosphere {
     this.skyMesh.position.copy(cameraPos);
     this.uniforms.uTime.value = elapsedTime;
 
-    // HDRI Late-Evening / Night Environment mode (background + reflections + horizon fog + low exposure)
-    if (this.hdriMode && this.hdriBgTex && this.hdriEnvRT) {
-      this.applyHdriToScene();
-      this.sunDir.set(0.46, 0.34, 0.82).normalize();
-      this.sunLight.color.setHex(0x9ab8f0);
-      this.sunLight.intensity = weather === 'rain' ? 0.38 : weather === 'fog' ? 0.32 : 0.62;
-      this.hemiLight.color.setHex(0x2d3f68);
-      this.hemiLight.groundColor.setHex(0x14161f);
-      this.hemiLight.intensity = weather === 'snow' ? 0.56 : 0.44;
+    // Dual HDRI Environment Mode: Spruit Sunrise 2K (Day Mode) <-> Aarfontein Night 2K (Night Mode)
+    if (this.hdriMode && (this.hdriBgTex || this.dayHdriBgTex)) {
+      const wantDay = isDaytimeHours(timeOfDayHours);
+      if (wantDay && this.dayHdriBgTex && this.dayHdriEnvRT) {
+        this.applyHdriSlot('day');
+        this.sunDir.set(0.55, 0.58, 0.6).normalize();
+        this.sunLight.color.setHex(0xfff1d4);
+        this.sunLight.intensity = weather === 'rain' ? 1.15 : weather === 'fog' ? 1.05 : weather === 'overcast' ? 1.35 : 2.35;
+        this.hemiLight.color.setHex(0xd6e6f8);
+        this.hemiLight.groundColor.setHex(0x52574d);
+        this.hemiLight.intensity = weather === 'snow' ? 1.05 : 0.88;
 
-      // Soft atmospheric horizon fog tailored to night/evening HDRI
-      let fogColorHex = 0x1b253a;
-      let fogDensity = 0.00095;
-      let exposure = this.exposureNight;
-      if (weather === 'overcast') {
-        fogColorHex = 0x1c2332;
-        fogDensity = 0.00125;
-        exposure = 0.68;
-      } else if (weather === 'fog') {
-        fogColorHex = 0x263147;
-        fogDensity = 0.00285;
-        exposure = 0.66;
-      } else if (weather === 'rain') {
-        fogColorHex = 0x161f30;
-        fogDensity = 0.00165;
-        exposure = 0.68;
-      } else if (weather === 'snow') {
-        fogColorHex = 0x2c374f;
-        fogDensity = 0.00155;
-        exposure = 0.78;
+        let fogColorHex = 0xcad6e2;
+        let fogDensity = 0.00048;
+        let exposure = this.exposureDay;
+        if (weather === 'overcast') {
+          fogColorHex = 0xb6c0cb;
+          fogDensity = 0.00085;
+          exposure = 0.96;
+        } else if (weather === 'fog') {
+          fogColorHex = 0xc8d2dc;
+          fogDensity = 0.0026;
+          exposure = 0.95;
+        } else if (weather === 'rain') {
+          fogColorHex = 0x8d9aa8;
+          fogDensity = 0.00135;
+          exposure = 0.9;
+        } else if (weather === 'snow') {
+          fogColorHex = 0xdbe4ee;
+          fogDensity = 0.0014;
+          exposure = 1.05;
+        }
+        this.horizonColor.setHex(fogColorHex);
+        this.fog.color.setHex(fogColorHex);
+        this.fog.density = fogDensity;
+        this.renderer.toneMappingExposure = exposure;
+
+        return { isDark: false, sunElevation: 0.52 };
       }
-      this.horizonColor.setHex(fogColorHex);
-      this.fog.color.setHex(fogColorHex);
-      this.fog.density = fogDensity;
-      this.renderer.toneMappingExposure = exposure;
 
-      return { isDark: true, sunElevation: -0.22 };
+      if (this.hdriBgTex && this.hdriEnvRT) {
+        this.applyHdriSlot('night');
+        this.sunDir.set(0.46, 0.34, 0.82).normalize();
+        this.sunLight.color.setHex(0x9ab8f0);
+        this.sunLight.intensity = weather === 'rain' ? 0.38 : weather === 'fog' ? 0.32 : 0.62;
+        this.hemiLight.color.setHex(0x2d3f68);
+        this.hemiLight.groundColor.setHex(0x14161f);
+        this.hemiLight.intensity = weather === 'snow' ? 0.56 : 0.44;
+
+        // Soft atmospheric horizon fog tailored to night/evening HDRI
+        let fogColorHex = 0x1b253a;
+        let fogDensity = 0.00095;
+        let exposure = this.exposureNight;
+        if (weather === 'overcast') {
+          fogColorHex = 0x1c2332;
+          fogDensity = 0.00125;
+          exposure = 0.68;
+        } else if (weather === 'fog') {
+          fogColorHex = 0x263147;
+          fogDensity = 0.00285;
+          exposure = 0.66;
+        } else if (weather === 'rain') {
+          fogColorHex = 0x161f30;
+          fogDensity = 0.00165;
+          exposure = 0.68;
+        } else if (weather === 'snow') {
+          fogColorHex = 0x2c374f;
+          fogDensity = 0.00155;
+          exposure = 0.78;
+        }
+        this.horizonColor.setHex(fogColorHex);
+        this.fog.color.setHex(fogColorHex);
+        this.fog.density = fogDensity;
+        this.renderer.toneMappingExposure = exposure;
+
+        return { isDark: true, sunElevation: -0.22 };
+      }
     }
 
     this.skyMesh.visible = true;
@@ -435,6 +523,8 @@ export class SkyAtmosphere {
     if (this.envRT) this.envRT.dispose();
     if (this.hdriBgTex) this.hdriBgTex.dispose();
     if (this.hdriEnvRT) this.hdriEnvRT.dispose();
+    if (this.dayHdriBgTex) this.dayHdriBgTex.dispose();
+    if (this.dayHdriEnvRT) this.dayHdriEnvRT.dispose();
     this.pmremGenerator.dispose();
   }
 }

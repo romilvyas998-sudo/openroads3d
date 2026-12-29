@@ -5,6 +5,12 @@ import { SeededRandom } from '@/core/noise/SeededRandom';
 import type { PhysicsWorld } from '@/physics/PhysicsWorld';
 import type { BiomeConfig } from '@/world/terrain/BiomeRegistry';
 import type { RoadSplineGenerator } from '@/world/road/RoadSplineGenerator';
+import {
+  FIRST_INTERSECTION_S,
+  INTERSECTION_SPACING_M,
+  getMultiLaneOffsets,
+} from '@/world/road/RoadNetwork';
+import type { SignalPhase } from '@/world/road/TrafficSignalController';
 import { classifyCrashImpact, type ImpactZone } from '@/physics/CrashPhysics';
 import { buildDetailedSportsCar } from '@/vehicle/SportsCarBuilder';
 import {
@@ -25,7 +31,18 @@ export interface TrafficCollisionResult {
   recoilVx: number;
   recoilVz: number;
   recoilYawVel: number;
+  recoilPitchVel: number;
+  recoilRollVel: number;
+  sepX: number;
+  sepZ: number;
   carIndex: number;
+}
+
+export interface ChainCrashEvent {
+  x: number;
+  y: number;
+  z: number;
+  severity: number;
 }
 
 interface TrafficCar {
@@ -36,7 +53,9 @@ interface TrafficCar {
   tailLightMat: THREE.MeshStandardMaterial;
   body: RAPIER.RigidBody | null;
   kind: TrafficKind;
+  massKg: number;
   laneDir: 1 | -1; // +1 = same direction (right lane), -1 = oncoming (left lane)
+  laneSlot: number; // 0..3 index choosing lane inside 4-lane / 8-lane highway
   s: number;
   cruiseSpeedMs: number;
   currentSpeedMs: number;
@@ -109,6 +128,7 @@ export function computeTrafficTargetSpeed(
 export class TrafficSystem {
   public readonly root = new THREE.Group();
   public enabled = true;
+  private neonEnabled = true;
 
   private readonly cars: TrafficCar[] = [];
   private readonly trafficLights: THREE.PointLight[] = [];
@@ -241,7 +261,9 @@ export class TrafficSystem {
         tailLightMat,
         body,
         kind,
+        massKg: kind === 'suv' ? 2050 : kind === 'sedan' ? 1520 : 1380,
         laneDir,
+        laneSlot: Math.floor(i / 2) % 4,
         s: 0,
         cruiseSpeedMs: this.rng.range(16, 24),
         currentSpeedMs: 18,
@@ -279,8 +301,28 @@ export class TrafficSystem {
     }
   }
 
+  /** Enables or disables neon underglow across all traffic cars (OFF during Day mode). */
+  public setNeonEnabled(enabled: boolean): void {
+    if (this.neonEnabled === enabled) return;
+    this.neonEnabled = enabled;
+    for (let i = 0; i < this.cars.length; i++) {
+      this.cars[i].underglow.setEnabled(enabled);
+    }
+    if (!enabled) {
+      for (let k = 0; k < this.trafficLights.length; k++) {
+        this.trafficLights[k].intensity = 0;
+      }
+    }
+  }
+
   /** Snaps 4 pooled dynamic PointLights under the closest active traffic cars in each car's own neon color. */
   public updateUnderglowLights(playerX: number, playerZ: number): void {
+    if (!this.neonEnabled) {
+      for (let k = 0; k < this.trafficLights.length; k++) {
+        this.trafficLights[k].intensity = 0;
+      }
+      return;
+    }
     const candidates: Array<{ idx: number; d2: number }> = [];
     for (let i = 0; i < this.cars.length; i++) {
       const c = this.cars[i];
@@ -359,6 +401,29 @@ export class TrafficSystem {
     c.root.visible = true;
   }
 
+  /** Clears any traffic car occupying the reset spawn zone so Reset never launches the player airborne. */
+  public clearZone(centerS: number, halfRangeM = 32): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      if (!c.active) continue;
+      if (Math.abs(c.s - centerS) < halfRangeM) {
+        c.s = Math.max(20, centerS + 140 + i * 28);
+        c.crashed = false;
+        c.crashTimer = 0;
+        c.hitCooldown = 0.5;
+        c.velX = 0;
+        c.velY = 0;
+        c.velZ = 0;
+        c.yawVel = 0;
+        c.root.visible = false;
+        if (c.body) {
+          c.body.setTranslation({ x: 0, y: -120, z: 0 }, false);
+          c.body.setNextKinematicTranslation({ x: 0, y: -120, z: 0 });
+        }
+      }
+    }
+  }
+
   public seedInitial(playerS: number): void {
     const target = this.getTargetActiveCars();
     for (let i = 0; i < this.cars.length; i++) {
@@ -385,6 +450,8 @@ export class TrafficSystem {
     playerSpeedMs: number,
     playerLatOffset: number,
     lightsOn: boolean,
+    onChainCrash?: (ev: ChainCrashEvent) => void,
+    mainSignal: SignalPhase = 'green',
   ): void {
     const target = this.getTargetActiveCars();
 
@@ -426,11 +493,32 @@ export class TrafficSystem {
         c.pitch = damp(c.pitch, 0, 6.0, dt);
         c.roll = damp(c.roll, 0, 6.0, dt);
 
-        const groundSample = spline.sampleAtS(c.s);
-        const groundY = groundSample.y + 0.02;
+        // Sample actual road point underneath the crashed car's real world position (no floating/sinking!)
+        const closest = spline.findClosestPoint(c.posX + originX, c.posZ + originZ, c.s, 45);
+        c.s = closest.sample.s;
+        const maxRailLat = closest.sample.width * 0.5 + closest.sample.shoulderWidth - 0.35;
+        if (this.biome.hasGuardrails && Math.abs(closest.lateralOffset) > maxRailLat) {
+          const sign = Math.sign(closest.lateralOffset);
+          const rx = closest.sample.rx;
+          const rz = closest.sample.rz;
+          const pushBack = Math.abs(closest.lateralOffset) - maxRailLat;
+          c.posX -= rx * sign * pushBack;
+          c.posZ -= rz * sign * pushBack;
+          const vDotN = c.velX * rx * sign + c.velZ * rz * sign;
+          if (vDotN > 0) {
+            c.velX -= rx * sign * vDotN * 1.42;
+            c.velZ -= rz * sign * vDotN * 1.42;
+            c.yawVel *= 0.72;
+            if (vDotN > 3.5 && onChainCrash) {
+              onChainCrash({ x: c.posX, y: c.posY + 0.45, z: c.posZ, severity: clamp(vDotN / 18, 0.15, 0.75) });
+            }
+          }
+        }
+
+        const groundY = closest.surfaceY + 0.02;
         if (c.posY < groundY) {
           c.posY = groundY;
-          c.velY = c.velY < -2.0 ? -c.velY * 0.22 : 0;
+          c.velY = c.velY < -2.0 ? -c.velY * 0.24 : 0;
         }
         c.lastVx = c.velX;
         c.lastVz = c.velZ;
@@ -463,7 +551,9 @@ export class TrafficSystem {
         continue;
       }
 
-      const latOffset = computeTrafficLaneOffset(this.biome.roadWidth, c.laneDir);
+      const p = spline.sampleAtS(c.s);
+      const laneChoices = getMultiLaneOffsets(p.width, c.laneDir);
+      const laneLat = laneChoices[c.laneSlot % laneChoices.length];
       const speedCtrl = computeTrafficTargetSpeed(
         c.cruiseSpeedMs,
         c.laneDir,
@@ -471,28 +561,46 @@ export class TrafficSystem {
         playerS,
         playerSpeedMs,
         playerLatOffset,
-        latOffset,
+        laneLat,
       );
-      c.braking = speedCtrl.braking;
-      c.currentSpeedMs = damp(c.currentSpeedMs, speedCtrl.targetSpeed, c.braking ? 6.5 : 2.5, dt);
+      let targetSpeed = speedCtrl.targetSpeed;
+      let shouldBrake = speedCtrl.braking;
+
+      // Traffic AI obeys RED / AMBER traffic signals at connected 4-way intersections!
+      if (mainSignal !== 'green' && c.s >= FIRST_INTERSECTION_S - 32) {
+        const rel = c.s - FIRST_INTERSECTION_S;
+        const idx = c.laneDir === 1 ? Math.ceil(rel / INTERSECTION_SPACING_M) : Math.floor(rel / INTERSECTION_SPACING_M);
+        if (idx >= 0) {
+          const interS = FIRST_INTERSECTION_S + idx * INTERSECTION_SPACING_M;
+          const distToStop = c.laneDir === 1 ? interS - 11.5 - c.s : c.s - (interS + 11.5);
+          if (distToStop > -1.0 && distToStop < 24.0) {
+            targetSpeed = distToStop < 3.5 ? 0 : Math.min(targetSpeed, distToStop * 0.48);
+            shouldBrake = true;
+          }
+        }
+      }
+
+      c.braking = shouldBrake;
+      c.currentSpeedMs = damp(c.currentSpeedMs, targetSpeed, c.braking ? 6.5 : 2.5, dt);
 
       c.s += c.laneDir * c.currentSpeedMs * dt;
       if (c.s < 8) {
         this.respawnCar(c, playerS, i, false);
       }
 
-      // Sample spline and position cleanly on proper lane surface with pitch & bank
-      const p = spline.sampleAtS(c.s);
-      const laneLat = computeTrafficLaneOffset(p.width, c.laneDir);
-      const wx = p.x + p.rx * laneLat;
-      const wz = p.z + p.rz * laneLat;
-      const wy = p.y + laneLat * Math.tan(p.bank) + 0.02;
+      // Sample spline and position cleanly on proper multi-lane surface with pitch & bank
+      const pAfter = spline.sampleAtS(c.s);
+      const laneChoicesAfter = getMultiLaneOffsets(pAfter.width, c.laneDir);
+      const laneLatAfter = laneChoicesAfter[c.laneSlot % laneChoicesAfter.length];
+      const wx = pAfter.x + pAfter.rx * laneLatAfter;
+      const wz = pAfter.z + pAfter.rz * laneLatAfter;
+      const wy = pAfter.y + laneLatAfter * Math.tan(pAfter.bank) + 0.02;
       const lx = wx - originX;
       const lz = wz - originZ;
 
-      const yaw = c.laneDir === 1 ? p.heading : p.heading + Math.PI;
-      const pitch = c.laneDir === 1 ? -Math.atan(p.grade) : Math.atan(p.grade);
-      const roll = c.laneDir === 1 ? p.bank : -p.bank;
+      const yaw = c.laneDir === 1 ? pAfter.heading : pAfter.heading + Math.PI;
+      const pitch = c.laneDir === 1 ? -Math.atan(pAfter.grade) : Math.atan(pAfter.grade);
+      const roll = c.laneDir === 1 ? pAfter.bank : -pAfter.bank;
 
       c.posX = lx;
       c.posY = wy;
@@ -530,6 +638,76 @@ export class TrafficSystem {
       c.headlightMat.emissiveIntensity = lightsOn ? 2.6 : 0.35;
       c.tailLightMat.emissiveIntensity = c.braking ? 3.2 : lightsOn ? 1.15 : 0.3;
     }
+
+    // Real traffic-to-traffic chain crash physics (O(n^2) over <= 10 cars)
+    this.resolveTrafficChainCollisions(onChainCrash);
+  }
+
+  private resolveTrafficChainCollisions(onChainCrash?: (ev: ChainCrashEvent) => void): void {
+    for (let i = 0; i < this.cars.length; i++) {
+      const a = this.cars[i];
+      if (!a.active || !a.root.visible) continue;
+      for (let j = i + 1; j < this.cars.length; j++) {
+        const b = this.cars[j];
+        if (!b.active || !b.root.visible) continue;
+        if (!a.crashed && !b.crashed) continue;
+
+        const dx = b.posX - a.posX;
+        const dz = b.posZ - a.posZ;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > 4.9 * 4.9 || Math.abs(b.posY - a.posY) > 2.0) continue;
+        const minDist = a.halfW + b.halfW + 1.05;
+        if (distSq >= minDist * minDist) continue;
+
+        const dist = Math.max(0.05, Math.hypot(dx, dz));
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const overlap = minDist - dist;
+
+        // Symmetric separation so cars never ghost through each other
+        a.posX -= nx * overlap * 0.5;
+        a.posZ -= nz * overlap * 0.5;
+        b.posX += nx * overlap * 0.5;
+        b.posZ += nz * overlap * 0.5;
+
+        const rvx = a.lastVx - b.lastVx;
+        const rvz = a.lastVz - b.lastVz;
+        const closing = rvx * nx + rvz * nz;
+        if (closing <= 0.5) continue;
+
+        const totalMass = a.massKg + b.massKg;
+        const impulse = (1.35 * closing) / totalMass;
+        const dvA = impulse * b.massKg;
+        const dvB = impulse * a.massKg;
+
+        a.crashed = true;
+        b.crashed = true;
+        a.crashTimer = 0;
+        b.crashTimer = 0;
+        a.velX = a.lastVx - nx * dvA;
+        a.velZ = a.lastVz - nz * dvA;
+        b.velX = b.lastVx + nx * dvB;
+        b.velZ = b.lastVz + nz * dvB;
+        a.lastVx = a.velX;
+        a.lastVz = a.velZ;
+        b.lastVx = b.velX;
+        b.lastVz = b.velZ;
+
+        const sev = clamp(closing / 20, 0.14, 0.85);
+        a.yawVel = clamp(a.yawVel - sev * 2.1, -6.5, 6.5);
+        b.yawVel = clamp(b.yawVel + sev * 2.6, -6.5, 6.5);
+        b.velY = Math.max(b.velY, sev * 1.8);
+
+        if (onChainCrash) {
+          onChainCrash({
+            x: (a.posX + b.posX) * 0.5,
+            y: (a.posY + b.posY) * 0.5 + 0.45,
+            z: (a.posZ + b.posZ) * 0.5,
+            severity: sev,
+          });
+        }
+      }
+    }
   }
 
   /**
@@ -548,6 +726,7 @@ export class TrafficSystem {
     rightZ: number,
     playerHalfW = 0.95,
     playerHalfL = 2.25,
+    playerMassKg = 1550,
   ): TrafficCollisionResult | null {
     if (!this.enabled) return null;
 
@@ -586,6 +765,11 @@ export class TrafficSystem {
       const nx = dx / dist;
       const nz = dz / dist;
 
+      // Minimum separation vector prevents cars staying stuck inside each other after low-speed hits
+      const overlapFwd = extFwd - Math.abs(projFwd);
+      const overlapRight = extRight - Math.abs(projRight);
+      const sepMag = clamp(Math.min(overlapFwd, overlapRight), 0.08, 1.35);
+
       const relVx = playerVx - c.lastVx;
       const relVz = playerVz - c.lastVz;
       const relSpeed = Math.hypot(relVx, relVz);
@@ -593,32 +777,37 @@ export class TrafficSystem {
       const effImpact = Math.max(closing, relSpeed * 0.65);
       const severity = clamp((effImpact - 2.0) / 22.0, 0.14, 1.0);
 
+      // Mass-weighted conservation of momentum (heavier SUV plows harder through lighter coupes!)
+      const totalMass = Math.max(500, playerMassKg + c.massKg);
+      const trafficShare = (playerMassKg / totalMass) * 2.0;
+      const playerShare = (c.massKg / totalMass) * 2.0;
+
       // Physical knockback & rotational spin on the hit traffic car
       const wasCrashed = c.crashed;
       c.crashed = true;
       c.crashTimer = 0;
-      c.hitCooldown = 0.34;
-      c.posX = c.root.position.x;
+      c.hitCooldown = 0.36;
+      c.posX = c.root.position.x + nx * sepMag * 0.62;
       c.posY = c.root.position.y;
-      c.posZ = c.root.position.z;
+      c.posZ = c.root.position.z + nz * sepMag * 0.62;
 
-      const pushSpeed = 4.2 + effImpact * 0.78;
-      c.velX = (wasCrashed ? c.velX * 0.5 : c.lastVx * 0.35) + nx * pushSpeed + playerVx * 0.28;
-      c.velZ = (wasCrashed ? c.velZ * 0.5 : c.lastVz * 0.35) + nz * pushSpeed + playerVz * 0.28;
-      c.velY = clamp(severity * 3.4, 0.45, 3.8);
+      const pushSpeed = (4.0 + effImpact * 0.78) * clamp(trafficShare, 0.65, 1.45);
+      c.velX = (wasCrashed ? c.velX * 0.5 : c.lastVx * 0.32) + nx * pushSpeed + playerVx * 0.25 * trafficShare;
+      c.velZ = (wasCrashed ? c.velZ * 0.5 : c.lastVz * 0.32) + nz * pushSpeed + playerVz * 0.25 * trafficShare;
+      c.velY = clamp(severity * 3.2 * clamp(trafficShare, 0.7, 1.3), 0.4, 3.8);
 
       // Torque from off-center lateral impact spins the car dramatically
       const lateralOffset = dx * cRightX + dz * cRightZ;
       const hitCross = nx * cFwdZ - nz * cFwdX;
-      c.yawVel = clamp(c.yawVel + (hitCross * 5.2 + lateralOffset * 1.4) * (0.55 + severity * 0.9), -6.5, 6.5);
-      c.pitch = -severity * 0.14;
-      c.roll = clamp(-hitCross * severity * 0.18, -0.22, 0.22);
+      c.yawVel = clamp(c.yawVel + (hitCross * 5.2 + lateralOffset * 1.4) * (0.55 + severity * 0.9), -6.8, 6.8);
+      c.pitch = -severity * 0.15;
+      c.roll = clamp(-hitCross * severity * 0.2, -0.24, 0.24);
       c.lastVx = c.velX;
       c.lastVz = c.velZ;
 
       // Classify player impact zone from collision normal
       const zoneRes = classifyCrashImpact(-nx * Math.max(4, effImpact), 0, -nz * Math.max(4, effImpact), fwdX, fwdZ, rightX, rightZ);
-      const recoilStrength = 2.6 + effImpact * 0.42;
+      const recoilStrength = (2.4 + effImpact * 0.4) * clamp(playerShare, 0.55, 1.35);
       const playerCross = nx * fwdZ - nz * fwdX;
 
       return {
@@ -630,7 +819,11 @@ export class TrafficSystem {
         hitZ: playerZ + nz * 1.45,
         recoilVx: -nx * recoilStrength,
         recoilVz: -nz * recoilStrength,
-        recoilYawVel: clamp(-playerCross * severity * 2.2, -3.2, 3.2),
+        recoilYawVel: clamp(-playerCross * severity * 2.1 * playerShare, -3.2, 3.2),
+        recoilPitchVel: zoneRes.zone === 'front' ? -severity * 1.1 : zoneRes.zone === 'rear' ? severity * 1.1 : 0,
+        recoilRollVel: zoneRes.zone === 'left' ? -severity * 1.2 : zoneRes.zone === 'right' ? severity * 1.2 : 0,
+        sepX: -nx * sepMag * 0.45,
+        sepZ: -nz * sepMag * 0.45,
         carIndex: i,
       };
     }

@@ -42,11 +42,11 @@ export class AutodriveController {
     const headingErr = angleDiff(headingRad, desiredHeading);
 
     // Note: in our VehicleController steer=-1 turns left (+X/+yaw), steer=+1 turns right (-yaw)
-    const steer = clamp(-headingErr * 2.1, -1, 1);
+    const steer = clamp(-headingErr * 2.4, -1, 1);
 
     // Slow down gracefully ahead of tighter curves
     const maxCurv = Math.max(Math.abs(target.curvature), Math.abs(farTarget.curvature));
-    const curveSpeedLimitMs = Math.sqrt(6.5 / Math.max(0.002, maxCurv));
+    const curveSpeedLimitMs = Math.sqrt(5.2 / Math.max(0.002, maxCurv));
     const targetSpeedMs = Math.min(this.targetSpeedKmh / 3.6, curveSpeedLimitMs);
 
     const speedErr = targetSpeedMs - speedMs;

@@ -188,6 +188,15 @@ export class VehicleController {
     this.body.setRotation({ x: 0, y: Math.sin(halfYaw), z: 0, w: Math.cos(halfYaw) }, true);
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.body.resetForces(true);
+    this.body.resetTorques(true);
+    this.prevPos.x = this.currPos.x = x;
+    this.prevPos.y = this.currPos.y = y;
+    this.prevPos.z = this.currPos.z = z;
+    this.prevQuat.x = this.currQuat.x = 0;
+    this.prevQuat.y = this.currQuat.y = Math.sin(halfYaw);
+    this.prevQuat.z = this.currQuat.z = 0;
+    this.prevQuat.w = this.currQuat.w = Math.cos(halfYaw);
     this.gear = 1;
     this.rpm = this.spec.idleRpm;
     this.steerAngle = 0;

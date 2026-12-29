@@ -1,6 +1,7 @@
 import { clamp, lerp, smoothstep, wrapAngle } from '@/core/math/mathUtils';
 import { fbm2D } from '@/core/noise/SeededRandom';
 import type { BiomeConfig } from '@/world/terrain/BiomeRegistry';
+import { computeHighwaySection } from './RoadNetwork';
 
 export interface RoadSample {
   /** Arc-length distance along road in meters (always >= 0). */
@@ -79,7 +80,7 @@ export class RoadSplineGenerator {
       curvature: 0,
       bank: 0,
       grade: 0,
-      width: this.biome.roadWidth,
+      width: computeHighwaySection(0, this.biome).widthM,
       shoulderWidth: this.biome.shoulderWidth,
     };
     this.samples.push(first);
@@ -202,7 +203,7 @@ export class RoadSplineGenerator {
       curvature: this.curvatureState,
       bank,
       grade: smoothGrade,
-      width: this.biome.roadWidth,
+      width: computeHighwaySection(s, this.biome).widthM,
       shoulderWidth: this.biome.shoulderWidth,
     });
   }
@@ -236,7 +237,7 @@ export class RoadSplineGenerator {
       curvature: 0,
       bank: 0,
       grade: 0,
-      width: this.biome.roadWidth,
+      width: computeHighwaySection(0, this.biome).widthM,
       shoulderWidth: this.biome.shoulderWidth,
     };
 

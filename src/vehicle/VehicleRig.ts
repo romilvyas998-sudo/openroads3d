@@ -18,6 +18,8 @@ import {
   stepBodySuspension,
 } from './BodySuspension';
 
+export type TurnSignalMode = 'off' | 'left' | 'right' | 'hazard';
+
 interface WheelVisual {
   steerPivot: THREE.Group;
   spinGroup: THREE.Group;
@@ -67,6 +69,12 @@ export class VehicleRig {
   private brakeLightGlow!: THREE.PointLight;
   private contactShadow!: THREE.Mesh;
   private underglow: NeonUnderglowRig | null = null;
+  private blinkerLeftMat!: THREE.MeshBasicMaterial;
+  private blinkerRightMat!: THREE.MeshBasicMaterial;
+  private blinkerLeftMeshes: THREE.Mesh[] = [];
+  private blinkerRightMeshes: THREE.Mesh[] = [];
+  private turnSignalMode: TurnSignalMode = 'off';
+  private turnSignalTimer = 0;
   private bodySuspension = createBodySuspensionState();
   private isSuvSpec = false;
   private proceduralShellGroup = new THREE.Group();
@@ -401,6 +409,31 @@ export class VehicleRig {
     this.headlightR.target.position.set(-0.45, -0.8, 28);
     this.bodyGroup.add(this.headlightR, this.headlightR.target);
 
+    // Amber Left / Right Turn-Signal Indicator LEDs (visible on BOTH GLB & procedural cars!)
+    this.blinkerLeftMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xffa800 }));
+    this.blinkerRightMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xffa800 }));
+    const blGeo = this.trackGeo(new THREE.BoxGeometry(0.22, 0.08, 0.12));
+    const zFront = bodyL * 0.44;
+    const zRear = -bodyL * 0.44;
+    const blY = isSuv ? 0.54 : 0.44;
+    const blX = bodyW * 0.36;
+
+    const fl = new THREE.Mesh(blGeo, this.blinkerLeftMat);
+    fl.position.set(blX, blY, zFront);
+    const rl = new THREE.Mesh(blGeo, this.blinkerLeftMat);
+    rl.position.set(blX, blY, zRear);
+    const fr = new THREE.Mesh(blGeo, this.blinkerRightMat);
+    fr.position.set(-blX, blY, zFront);
+    const rr = new THREE.Mesh(blGeo, this.blinkerRightMat);
+    rr.position.set(-blX, blY, zRear);
+    for (const m of [fl, rl, fr, rr]) {
+      m.visible = false;
+      m.layers.enable(NEON_BLOOM_LAYER);
+      this.bodyGroup.add(m);
+    }
+    this.blinkerLeftMeshes = [fl, rl];
+    this.blinkerRightMeshes = [fr, rr];
+
     // Soft atmospheric additive headlight haze cones (feathered fade, zero hard polygonal edges!)
     this.beamMat = this.trackMat(
       new THREE.MeshBasicMaterial({
@@ -500,6 +533,8 @@ export class VehicleRig {
       this.driverDoorPivot,
       this.steeringWheelMesh,
       this.underglow.group,
+      ...this.blinkerLeftMeshes,
+      ...this.blinkerRightMeshes,
     ]);
     const toMove = this.bodyGroup.children.filter((ch) => !keepVisible.has(ch));
     for (const ch of toMove) {
@@ -595,6 +630,21 @@ export class VehicleRig {
     this.underglow?.setWetness(wetness);
   }
 
+  /** Enables or disables player car neon underglow (turned OFF automatically in Day mode). */
+  public setNeonEnabled(enabled: boolean): void {
+    this.underglow?.setEnabled(enabled);
+  }
+
+  /** Sets active vehicle turn signal mode ('off' | 'left' | 'right' | 'hazard'). */
+  public setTurnSignal(mode: TurnSignalMode): void {
+    this.turnSignalMode = mode;
+    if (mode === 'off') {
+      this.turnSignalTimer = 0;
+      for (const m of this.blinkerLeftMeshes) m.visible = false;
+      for (const m of this.blinkerRightMeshes) m.visible = false;
+    }
+  }
+
   public sync(
     controller: VehicleController,
     alpha: number,
@@ -630,6 +680,16 @@ export class VehicleRig {
 
     // Steering wheel rotates accurately with Ackermann steering angle
     this.steeringWheelMesh.rotation.z = -controller.steerAngle * 3.8;
+
+    // Rhythmic automotive turn-signal blinker flash (~1.6 Hz)
+    if (this.turnSignalMode !== 'off') {
+      this.turnSignalTimer += dt;
+      const blinkOn = Math.floor(this.turnSignalTimer * 3.2) % 2 === 0;
+      const showL = blinkOn && (this.turnSignalMode === 'left' || this.turnSignalMode === 'hazard');
+      const showR = blinkOn && (this.turnSignalMode === 'right' || this.turnSignalMode === 'hazard');
+      for (const m of this.blinkerLeftMeshes) m.visible = showL;
+      for (const m of this.blinkerRightMeshes) m.visible = showR;
+    }
 
     // Ground contact shadow follows car yaw
     this.contactShadow.position.set(this.root.position.x, this.root.position.y - 0.36, this.root.position.z);

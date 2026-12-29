@@ -60,8 +60,10 @@ export function createDetailedRoadMaterial(
         '#include <common>',
         /* glsl */ `
         #include <common>
+        attribute float aRoadWidth;
         varying vec3 vRoadWorldPos;
         varying vec2 vRoadUv;
+        varying float vRoadWidth;
       `,
       )
       .replace(
@@ -71,6 +73,7 @@ export function createDetailedRoadMaterial(
         vec4 rWp = modelMatrix * vec4(transformed, 1.0);
         vRoadWorldPos = rWp.xyz;
         vRoadUv = uv;
+        vRoadWidth = aRoadWidth > 1.0 ? aRoadWidth : 10.0;
       `,
       );
 
@@ -86,6 +89,7 @@ export function createDetailedRoadMaterial(
         uniform vec3 uSkyReflectColor;
         varying vec3 vRoadWorldPos;
         varying vec2 vRoadUv;
+        varying float vRoadWidth;
 
         float roadHash(vec2 p) {
           p = fract(p * vec2(127.1, 311.7));
@@ -168,11 +172,49 @@ export function createDetailedRoadMaterial(
         float wCrack = roadWorldCrack(vRoadWorldPos.xz);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.028, 0.030, 0.035), wCrack * 0.78);
 
-        // 4. Gently weather & vary brightness of white/amber lane paint along the road
-        float luma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        if (luma > 0.32) {
+        // 4. Multi-lane 4-lane / 8-lane highway markings (exact 3.6 m lane spacing + double yellow/median!)
+        float absLatM = abs(vRoadUv.x - 0.5) * vRoadWidth;
+        float halfRoadM = vRoadWidth * 0.5;
+        float baseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+
+        // On multi-lane highways, suppress the faint baked 2-lane lines in asphaltMap so only real 4/8-lane paint shows
+        if (vRoadWidth > 12.0 && baseLuma > 0.28) {
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.11, 0.115, 0.125), 0.92);
+        } else if (vRoadWidth <= 12.0 && baseLuma > 0.32) {
           float paintWear = smoothstep(0.24, 0.72, roadFbm(vRoadWorldPos.xz * 0.32));
           diffuseColor.rgb = mix(vec3(0.09, 0.095, 0.105), diffuseColor.rgb, mix(0.45, 1.0, paintWear));
+        }
+
+        if (vRoadWidth > 12.0) {
+          float dashOn = step(0.42, fract(vRoadUv.y * 0.62)); // Realistic dashed highway lane stripes
+          float paintWearM = smoothstep(0.2, 0.78, roadFbm(vRoadWorldPos.xz * 0.28));
+          float paintAlpha = mix(0.62, 1.0, paintWearM);
+          vec3 whitePaint = vec3(0.86, 0.88, 0.90);
+          vec3 yellowPaint = vec3(0.92, 0.70, 0.18);
+
+          // Wide concrete/painted median strip on 8-lane expressway (> 20 m wide)
+          float isWide = smoothstep(18.5, 22.0, vRoadWidth);
+          float medianStrip = isWide * (1.0 - smoothstep(0.36, 0.44, absLatM));
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.26, 0.27, 0.29), medianStrip * 0.85);
+
+          // Double solid amber-yellow center divider (shifts wider around 8-lane median)
+          float centerLineOffset = mix(0.18, 0.48, isWide);
+          float centerYellow = 1.0 - smoothstep(0.06, 0.11, abs(absLatM - centerLineOffset));
+          diffuseColor.rgb = mix(diffuseColor.rgb, yellowPaint, centerYellow * paintAlpha);
+
+          // Solid white outer shoulder edge lines
+          float outerWhite = 1.0 - smoothstep(0.08, 0.13, abs(absLatM - (halfRoadM - 0.38)));
+          diffuseColor.rgb = mix(diffuseColor.rgb, whitePaint, outerWhite * paintAlpha);
+
+          // Dashed white lane dividers every 3.6 m (4-lane: 3.7 m | 8-lane: 3.7 m, 7.3 m, 10.9 m)
+          float laneFade1 = smoothstep(4.9, 5.8, halfRoadM);
+          float lane1 = (1.0 - smoothstep(0.055, 0.095, abs(absLatM - 3.75))) * dashOn * laneFade1;
+          float laneFade2 = smoothstep(8.5, 9.6, halfRoadM);
+          float lane2 = (1.0 - smoothstep(0.055, 0.095, abs(absLatM - 7.35))) * dashOn * laneFade2;
+          float laneFade3 = smoothstep(12.1, 13.2, halfRoadM);
+          float lane3 = (1.0 - smoothstep(0.055, 0.095, abs(absLatM - 10.95))) * dashOn * laneFade3;
+          float laneMask = clamp(max(max(lane1, lane2), lane3), 0.0, 1.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, whitePaint, laneMask * paintAlpha * 0.94);
         }
 
         // 5. Darken asphalt inside wet patches & rain wetness
