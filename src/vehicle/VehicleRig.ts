@@ -91,9 +91,10 @@ export class VehicleRig {
       new THREE.MeshPhysicalMaterial({
         color: spec.bodyColor,
         metalness: isEv ? 0.72 : 0.62,
-        roughness: 0.24,
+        roughness: 0.2,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.08,
+        clearcoatRoughness: 0.06,
+        envMapIntensity: 1.55,
       }),
     );
     const paintMat = this.paintMat;
@@ -109,11 +110,12 @@ export class VehicleRig {
     this.glassMat = this.trackMat(
       new THREE.MeshPhysicalMaterial({
         color: 0x0f1724,
-        metalness: 0.1,
-        roughness: 0.06,
+        metalness: 0.15,
+        roughness: 0.04,
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.72,
         clearcoat: 1.0,
+        envMapIntensity: 1.75,
       }),
     );
 

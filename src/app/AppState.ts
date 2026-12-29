@@ -66,7 +66,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   trafficEnabled: true,
   vehicleId: 'gt_coupe',
   weather: 'clear',
-  timeOfDay: 15.6, // Golden afternoon default for dramatic realism
+  timeOfDay: 20.4, // Late-evening / night HDRI lighting default
   cycleTime: false,
   timeScale: 0.25,
   qualityTier: 'auto',

@@ -20,6 +20,7 @@ import {
 } from '@/rendering/TextureCompression';
 import { createProceduralTextures, type ProceduralTextureSet } from '@/rendering/ProceduralTextures';
 import { SkyAtmosphere } from '@/rendering/SkyAtmosphere';
+import { CUSTOM_HDRI_PATH } from '@/rendering/HdriEnvironment';
 import { ShadowRig } from '@/rendering/ShadowRig';
 import { WeatherFX } from '@/rendering/WeatherFX';
 import { WorldStreamer } from '@/world/WorldStreamer';
@@ -101,7 +102,7 @@ export class GameApp {
   private resolvedTier: ResolvedQualityTier = 'medium';
   private activePreset: QualityPreset = QUALITY_PRESETS.medium;
   private texCompression: CompressedTextureCapabilities = detectCompressedTextureFormats(null);
-  private headlightsMode: 0 | 1 | 2 = 0;
+  private headlightsMode: 0 | 1 | 2 = 1;
   private lastHornActive = false;
   private userToggledLights = false;
   private elapsedTime = 0;
@@ -229,6 +230,8 @@ export class GameApp {
     );
 
     this.sky = new SkyAtmosphere(this.backend.renderer, this.scene, biome);
+    // Load optional user .hdr file from public/hdri/ if CUSTOM_HDRI_PATH is set
+    void this.sky.loadCustomHdri(CUSTOM_HDRI_PATH);
     this.shadowRig = new ShadowRig(this.sky.sunLight);
     this.shadowRig.configure(this.activePreset.shadowMapSize, this.activePreset.shadowRangeM);
 
@@ -1221,6 +1224,7 @@ export class GameApp {
       this.headlightsMode = atmo.isDark ? 1 : 0;
     }
     this.world.setNightMode(atmo.isDark);
+    this.world.updateStreetLampLights(this.currentRoadS, atmo.isDark);
     this.shadowRig.update(this.carPosScratch.x, this.carPosScratch.y, this.carPosScratch.z, this.sky.sunDir);
     this.world.updateAtmosphereUniforms(
       this.elapsedTime,

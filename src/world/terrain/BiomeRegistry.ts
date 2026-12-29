@@ -148,7 +148,7 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     roadGrip: 0.96,
     offRoadGrip: 0.64,
     hasGuardrails: true,
-    hasStreetlights: false,
+    hasStreetlights: true,
   },
   tropical: {
     id: 'tropical',
@@ -207,7 +207,7 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     roadGrip: 0.92,
     offRoadGrip: 0.58,
     hasGuardrails: false,
-    hasStreetlights: false,
+    hasStreetlights: true,
   },
   coastal: {
     id: 'coastal',
@@ -266,7 +266,7 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     roadGrip: 1.0,
     offRoadGrip: 0.6,
     hasGuardrails: true,
-    hasStreetlights: false,
+    hasStreetlights: true,
   },
   desert: {
     id: 'desert',
@@ -325,7 +325,7 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     roadGrip: 1.02,
     offRoadGrip: 0.66,
     hasGuardrails: false,
-    hasStreetlights: false,
+    hasStreetlights: true,
   },
   countryside: {
     id: 'countryside',
@@ -384,7 +384,7 @@ export const BIOMES: Record<BiomeId, BiomeConfig> = {
     roadGrip: 0.99,
     offRoadGrip: 0.68,
     hasGuardrails: false,
-    hasStreetlights: false,
+    hasStreetlights: true,
   },
   urban: {
     id: 'urban',

@@ -134,7 +134,12 @@ export class TrafficSystem {
     this.biome = biome;
 
     this.glassMat = this.trackM(
-      new THREE.MeshStandardMaterial({ color: 0x101824, roughness: 0.12, metalness: 0.55 }),
+      new THREE.MeshStandardMaterial({
+        color: 0x101824,
+        roughness: 0.08,
+        metalness: 0.65,
+        envMapIntensity: 1.55,
+      }),
     );
     this.wheelMat = this.trackM(new THREE.MeshStandardMaterial({ color: 0x17191e, roughness: 0.88 }));
     this.trimMat = this.trackM(new THREE.MeshStandardMaterial({ color: 0x20252d, roughness: 0.55 }));
@@ -144,7 +149,12 @@ export class TrafficSystem {
     for (const hex of TRAFFIC_COLORS) {
       this.paintMats.push(
         this.trackM(
-          new THREE.MeshStandardMaterial({ color: hex, metalness: 0.55, roughness: 0.28 }),
+          new THREE.MeshStandardMaterial({
+            color: hex,
+            metalness: 0.6,
+            roughness: 0.22,
+            envMapIntensity: 1.4,
+          }),
         ),
       );
     }

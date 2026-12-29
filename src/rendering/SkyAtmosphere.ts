@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from '@/core/math/mathUtils';
 import type { WeatherId } from '@/app/AppState';
 import type { BiomeConfig } from '@/world/terrain/BiomeRegistry';
+import {
+  CUSTOM_HDRI_PATH,
+  createProceduralNightHdriTexture,
+  loadHdriEnvironment,
+} from './HdriEnvironment';
 
 const SKY_VERT = /* glsl */ `
   varying vec3 vWorldDir;
@@ -138,14 +143,20 @@ export class SkyAtmosphere {
   public readonly hemiLight: THREE.HemisphereLight;
   public readonly fog: THREE.FogExp2;
   public readonly sunDir = new THREE.Vector3(0.4, 0.6, 0.5).normalize();
-  public readonly horizonColor = new THREE.Color(0xc2d8ea);
+  public readonly horizonColor = new THREE.Color(0x1d2840);
+  public hdriMode = true;
+  public hdriSource: 'custom' | 'procedural' | 'none' = 'none';
+  public readonly exposureNight = 0.72;
 
   private readonly uniforms: Record<string, THREE.IUniform>;
   private readonly skyScene = new THREE.Scene();
   private readonly pmremSkyMesh: THREE.Mesh;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly sceneRef: THREE.Scene;
   private pmremGenerator: THREE.PMREMGenerator;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private hdriBgTex: THREE.Texture | null = null;
+  private hdriEnvRT: THREE.WebGLRenderTarget | null = null;
   private lastPmremKey = '';
 
   private readonly zenithDay = new THREE.Color();
@@ -167,6 +178,7 @@ export class SkyAtmosphere {
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, biome: BiomeConfig) {
     this.renderer = renderer;
+    this.sceneRef = scene;
     this.uniforms = {
       uSunDir: { value: this.sunDir.clone() },
       uZenithColor: { value: new THREE.Color(biome.skyZenithDay) },
@@ -210,10 +222,56 @@ export class SkyAtmosphere {
     this.hemiLight = new THREE.HemisphereLight(0xbdd5ea, 0x3b4135, 0.9);
     scene.add(this.hemiLight);
 
-    this.fog = new THREE.FogExp2(biome.fogColorDay, 0.00055);
+    this.fog = new THREE.FogExp2(0x1b253a, 0.00095);
     scene.fog = this.fog;
 
+    // Immediately build procedural late-evening/night HDRI so frame 1 has true reflections & sky
+    this.installProceduralHdri();
     this.setBiome(biome);
+  }
+
+  private installProceduralHdri(): void {
+    const tex = createProceduralNightHdriTexture(512, 256);
+    const rt = this.pmremGenerator.fromEquirectangular(tex);
+    if (this.hdriBgTex) this.hdriBgTex.dispose();
+    if (this.hdriEnvRT) this.hdriEnvRT.dispose();
+    this.hdriBgTex = tex;
+    this.hdriEnvRT = rt;
+    this.hdriSource = 'procedural';
+    this.applyHdriToScene();
+  }
+
+  private applyHdriToScene(): void {
+    if (!this.hdriMode || !this.hdriBgTex || !this.hdriEnvRT) return;
+    this.skyMesh.visible = false;
+    this.sceneRef.background = this.hdriBgTex;
+    this.sceneRef.environment = this.hdriEnvRT.texture;
+    // Let vehicles reflect the night/late-evening sky crisply at lowered exposure
+    this.sceneRef.backgroundIntensity = 0.85;
+    this.sceneRef.environmentIntensity = 1.05;
+    this.renderer.toneMappingExposure = this.exposureNight;
+  }
+
+  /**
+   * Loads a custom `.hdr` equirectangular file (set `CUSTOM_HDRI_PATH` in HdriEnvironment.ts)
+   * as BOTH `scene.background` and `scene.environment`, keeping the procedural night HDRI
+   * active if null or if loading fails.
+   */
+  public async loadCustomHdri(path: string | null = CUSTOM_HDRI_PATH): Promise<'custom' | 'procedural'> {
+    if (!path) return this.hdriSource === 'custom' ? 'custom' : 'procedural';
+    const result = await loadHdriEnvironment(this.renderer, path);
+    if (result.source === 'custom') {
+      if (this.hdriBgTex) this.hdriBgTex.dispose();
+      if (this.hdriEnvRT) this.hdriEnvRT.dispose();
+      this.hdriBgTex = result.backgroundTexture;
+      this.hdriEnvRT = result.environmentRenderTarget;
+      this.hdriSource = 'custom';
+      this.applyHdriToScene();
+    } else {
+      result.backgroundTexture.dispose();
+      result.environmentRenderTarget.dispose();
+    }
+    return result.source;
   }
 
   public setBiome(biome: BiomeConfig): void {
@@ -238,6 +296,46 @@ export class SkyAtmosphere {
     this.skyMesh.position.copy(cameraPos);
     this.uniforms.uTime.value = elapsedTime;
 
+    // HDRI Late-Evening / Night Environment mode (background + reflections + horizon fog + low exposure)
+    if (this.hdriMode && this.hdriBgTex && this.hdriEnvRT) {
+      this.applyHdriToScene();
+      this.sunDir.set(0.46, 0.34, 0.82).normalize();
+      this.sunLight.color.setHex(0x9ab8f0);
+      this.sunLight.intensity = weather === 'rain' ? 0.38 : weather === 'fog' ? 0.32 : 0.62;
+      this.hemiLight.color.setHex(0x2d3f68);
+      this.hemiLight.groundColor.setHex(0x14161f);
+      this.hemiLight.intensity = weather === 'snow' ? 0.56 : 0.44;
+
+      // Soft atmospheric horizon fog tailored to night/evening HDRI
+      let fogColorHex = 0x1b253a;
+      let fogDensity = 0.00095;
+      let exposure = this.exposureNight;
+      if (weather === 'overcast') {
+        fogColorHex = 0x1c2332;
+        fogDensity = 0.00125;
+        exposure = 0.68;
+      } else if (weather === 'fog') {
+        fogColorHex = 0x263147;
+        fogDensity = 0.00285;
+        exposure = 0.66;
+      } else if (weather === 'rain') {
+        fogColorHex = 0x161f30;
+        fogDensity = 0.00165;
+        exposure = 0.68;
+      } else if (weather === 'snow') {
+        fogColorHex = 0x2c374f;
+        fogDensity = 0.00155;
+        exposure = 0.78;
+      }
+      this.horizonColor.setHex(fogColorHex);
+      this.fog.color.setHex(fogColorHex);
+      this.fog.density = fogDensity;
+      this.renderer.toneMappingExposure = exposure;
+
+      return { isDark: true, sunElevation: -0.22 };
+    }
+
+    this.skyMesh.visible = true;
     const angle = ((timeOfDayHours - 6) / 24) * Math.PI * 2;
     const sunElev = Math.sin(angle);
     const sunAzim = Math.cos(angle);
@@ -335,6 +433,8 @@ export class SkyAtmosphere {
     (this.skyMesh.material as THREE.Material).dispose();
     this.pmremSkyMesh.geometry.dispose();
     if (this.envRT) this.envRT.dispose();
+    if (this.hdriBgTex) this.hdriBgTex.dispose();
+    if (this.hdriEnvRT) this.hdriEnvRT.dispose();
     this.pmremGenerator.dispose();
   }
 }

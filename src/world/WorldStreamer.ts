@@ -130,6 +130,9 @@ export class WorldStreamer {
   private readonly chaletRoofMat: THREE.MeshStandardMaterial;
   private readonly windmillMat: THREE.MeshStandardMaterial;
   private readonly streetLampMat: THREE.MeshStandardMaterial;
+  private readonly lampPoolMat: THREE.MeshBasicMaterial;
+  private readonly lampPoolTex: THREE.Texture;
+  private readonly lampLights: THREE.PointLight[] = [];
 
   // Shared sculpted prop & landmark geometries
   private readonly trunkGeo: THREE.BufferGeometry;
@@ -156,6 +159,7 @@ export class WorldStreamer {
   private readonly mesaPillarGeo: THREE.BufferGeometry;
   private readonly streetPoleGeo: THREE.BufferGeometry;
   private readonly streetLampGeo: THREE.BufferGeometry;
+  private readonly lampPoolGeo: THREE.BufferGeometry;
 
   // Memory & leak telemetry counters
   private createdTerrainChunks = 0;
@@ -266,11 +270,29 @@ export class WorldStreamer {
     this.chaletRoofMat = new THREE.MeshStandardMaterial({ color: 0x4b3b30, roughness: 0.82 });
     this.windmillMat = new THREE.MeshStandardMaterial({ color: 0xc9beaa, roughness: 0.9 });
     this.streetLampMat = new THREE.MeshStandardMaterial({
-      color: 0xfff0c2,
-      emissive: 0xffc864,
-      emissiveIntensity: 0.4,
-      roughness: 0.25,
+      color: 0xffefc4,
+      emissive: 0xffb347,
+      emissiveIntensity: 5.2,
+      roughness: 0.18,
     });
+    this.lampPoolTex = this.createLampPoolTexture();
+    this.lampPoolMat = new THREE.MeshBasicMaterial({
+      map: this.lampPoolTex,
+      color: 0xffb95a,
+      transparent: true,
+      opacity: 0.36,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    // 4 pooled dynamic PointLights placed on the 2 nearest pairs of highway street lamps
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight(0xffb454, 28, 42, 1.45);
+      pl.castShadow = false;
+      this.lampLights.push(pl);
+      scene.add(pl);
+    }
 
     // Shared geometries
     this.trunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 4.2, 6);
@@ -320,6 +342,9 @@ export class WorldStreamer {
     this.mesaPillarGeo = buildMesaPillarGeo();
     this.streetPoleGeo = buildStreetlightPoleGeo();
     this.streetLampGeo = buildStreetlightLampGeo();
+    this.lampPoolGeo = new THREE.PlaneGeometry(11.5, 11.5);
+    this.lampPoolGeo.rotateX(-Math.PI / 2);
+    this.lampPoolGeo.translate(2.2, 0.08, 0);
 
     this.syncBiomeColors();
     this.setupWater();
@@ -388,10 +413,64 @@ export class WorldStreamer {
     this.roadUniforms.uReflectionsEnabled.value = reflectionsEnabled ? 1 : 0;
   }
 
+  private createLampPoolTexture(): THREE.Texture {
+    if (typeof document === 'undefined') {
+      const tex = new THREE.DataTexture(new Uint8Array([255, 200, 110, 128]), 1, 1);
+      tex.needsUpdate = true;
+      return tex;
+    }
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d')!;
+    const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(255, 214, 140, 0.92)');
+    grad.addColorStop(0.35, 'rgba(255, 178, 86, 0.44)');
+    grad.addColorStop(0.75, 'rgba(255, 146, 56, 0.08)');
+    grad.addColorStop(1, 'rgba(255, 120, 40, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
   public setNightMode(isDark: boolean): void {
-    this.reflectorMat.emissiveIntensity = isDark ? 2.4 : 0.35;
-    this.skyscraperMat.emissiveIntensity = isDark ? 1.15 : 0.18;
-    this.streetLampMat.emissiveIntensity = isDark ? 3.2 : 0.3;
+    this.reflectorMat.emissiveIntensity = isDark ? 2.6 : 0.35;
+    this.skyscraperMat.emissiveIntensity = isDark ? 1.25 : 0.18;
+    this.streetLampMat.emissiveIntensity = isDark ? 5.2 : 0.3;
+    this.lampPoolMat.opacity = isDark ? 0.36 : 0.0;
+    this.lampPoolMat.visible = isDark;
+    for (let i = 0; i < this.lampLights.length; i++) {
+      this.lampLights[i].intensity = isDark ? 28 : 0;
+    }
+  }
+
+  /** Snaps the 4 pooled real PointLights onto the nearest overhead highway lamp pairs. */
+  public updateStreetLampLights(currentRoadS: number, isDark: boolean): void {
+    if (!isDark || !this.biome.hasStreetlights) {
+      for (let i = 0; i < this.lampLights.length; i++) {
+        this.lampLights[i].intensity = 0;
+      }
+      return;
+    }
+    const spacing = ROAD_STEP * 8; // 32 m — matches instanced lamp placement
+    const baseS = Math.max(0, Math.floor(currentRoadS / spacing) * spacing);
+    let idx = 0;
+    for (let step = 0; step < 2; step++) {
+      const s = baseS + step * spacing;
+      const p = this.spline.sampleAtS(s);
+      const lat = p.width * 0.5 + p.shoulderWidth + 0.15;
+      for (const side of [-1, 1] as const) {
+        const pl = this.lampLights[idx++];
+        const wx = p.x + p.rx * lat * side;
+        const wz = p.z + p.rz * lat * side;
+        const wy = p.y + lat * side * Math.tan(p.bank) + 7.2;
+        pl.position.set(this.origin.toLocalX(wx), wy, this.origin.toLocalZ(wz));
+        pl.intensity = 28;
+      }
+    }
   }
 
   /** Smoothly blends terrain/foliage palette colors during endless biome transitions (zero GC). */
@@ -878,12 +957,15 @@ export class WorldStreamer {
         const midP = this.spline.sampleAtS(startS + ROAD_CHUNK_LEN * 0.5);
         const poles = new THREE.InstancedMesh(this.streetPoleGeo, this.railMat, lampMats.length);
         const bulbs = new THREE.InstancedMesh(this.streetLampGeo, this.streetLampMat, lampMats.length);
+        const pools = new THREE.InstancedMesh(this.lampPoolGeo, this.lampPoolMat, lampMats.length);
         for (let i = 0; i < lampMats.length; i++) {
           poles.setMatrixAt(i, lampMats[i]);
           bulbs.setMatrixAt(i, lampMats[i]);
+          pools.setMatrixAt(i, lampMats[i]);
         }
         poles.instanceMatrix.needsUpdate = true;
         bulbs.instanceMatrix.needsUpdate = true;
+        pools.instanceMatrix.needsUpdate = true;
         this.setInstancedBoundingSphere(
           poles,
           midP.x - anchor.x,
@@ -898,8 +980,15 @@ export class WorldStreamer {
           midP.z - anchor.z,
           ROAD_CHUNK_LEN * 1.15,
         );
-        group.add(poles, bulbs);
-        instancedMeshes.push(poles, bulbs);
+        this.setInstancedBoundingSphere(
+          pools,
+          midP.x - anchor.x,
+          midP.y - anchor.y + 1,
+          midP.z - anchor.z,
+          ROAD_CHUNK_LEN * 1.2,
+        );
+        group.add(poles, bulbs, pools);
+        instancedMeshes.push(poles, bulbs, pools);
       }
     }
 
@@ -1439,6 +1528,11 @@ export class WorldStreamer {
     this.chaletRoofMat.dispose();
     this.windmillMat.dispose();
     this.streetLampMat.dispose();
+    this.lampPoolMat.dispose();
+    this.lampPoolTex.dispose();
+    for (const pl of this.lampLights) {
+      pl.parent?.remove(pl);
+    }
     this.trunkGeo.dispose();
     this.pineCrownGeo.dispose();
     this.pineTopGeo.dispose();
@@ -1463,5 +1557,6 @@ export class WorldStreamer {
     this.mesaPillarGeo.dispose();
     this.streetPoleGeo.dispose();
     this.streetLampGeo.dispose();
+    this.lampPoolGeo.dispose();
   }
 }
