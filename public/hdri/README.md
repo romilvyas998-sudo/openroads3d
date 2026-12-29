@@ -1,13 +1,12 @@
 # Custom HDRI Environment Drop-In
 
-Drop any night or late-evening `.hdr` equirectangular file here (for example from [Poly Haven Night HDRIs](https://polyhaven.com/hdris/night), 1K or 2K recommended for fast web loading):
+OpenRoads3D currently loads **`/hdri/aarfontein_night_2k.hdr`** (Poly Haven *Aarfontein Night*, 2K `.hdr`, CC0) as both `scene.background` and `scene.environment`.
 
-1. Place your file in this folder, e.g.:
-   `public/hdri/my-night-sky.hdr`
-2. Open `src/rendering/HdriEnvironment.ts` and change:
+To swap in your own `.hdr` or `.exr` sky:
+1. Drop your file into this folder (e.g. `public/hdri/my-night-sky.hdr` or `.exr` — 1K or 2K recommended for fast web & mobile loading).
+2. Update `CUSTOM_HDRI_PATH` in `src/rendering/HdriEnvironment.ts`:
    ```ts
    export const CUSTOM_HDRI_PATH: string | null = '/hdri/my-night-sky.hdr';
    ```
-3. Rebuild / redeploy — OpenRoads3D will automatically load your `.hdr` as both `scene.background` and `scene.environment` so the cars reflect your sky.
-
-While `CUSTOM_HDRI_PATH` is `null` (or if the file is missing), OpenRoads3D automatically uses the built-in procedural late-evening/night HDRI so reflections work 100% offline.
+   (`EXRLoader` is automatically selected for `.exr` files; `RGBELoader` for `.hdr`.)
+3. Rebuild / redeploy. If set to `null` or missing, OpenRoads3D falls back to the built-in procedural late-evening/night HDRI automatically.

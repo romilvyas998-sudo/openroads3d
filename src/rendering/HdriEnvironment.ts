@@ -1,22 +1,25 @@
 import * as THREE from 'three';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { clamp, lerp, smoothstep } from '@/core/math/mathUtils';
 
 /**
  * ╔════════════════════════════════════════════════════════════════════════╗
- * ║  CUSTOM .HDR FILE DROP-IN LOCATION                                     ║
+ * ║  CUSTOM .HDR / .EXR FILE DROP-IN LOCATION                              ║
  * ║                                                                        ║
  * ║  To use your own night or late-evening HDRI:                           ║
- * ║   1. Copy your .hdr file into:   public/hdri/your-night-sky.hdr        ║
- * ║      (Free 1k–2k night HDRIs: https://polyhaven.com/hdris/night)       ║
+ * ║   1. Copy your .hdr or .exr file into:  public/hdri/your-night-sky.hdr ║
+ * ║      (Recommended: 1K or 2K .hdr for fast PC & Android loading —       ║
+ * ║       free night HDRIs: https://polyhaven.com/hdris/night)             ║
  * ║   2. Set CUSTOM_HDRI_PATH below to:  '/hdri/your-night-sky.hdr'        ║
+ * ║      (or '.exr' — EXRLoader is automatically selected by extension!)     ║
  * ║                                                                        ║
- * ║  While set to null (or if the .hdr file fails to load), OpenRoads3D    ║
+ * ║  While set to null (or if the file fails to load), OpenRoads3D         ║
  * ║  generates a high-dynamic-range procedural late-evening/night HDRI     ║
  * ║  automatically so reflections & sky work 100% offline out of the box.  ║
  * ╚════════════════════════════════════════════════════════════════════════╝
  */
-export const CUSTOM_HDRI_PATH: string | null = null;
+export const CUSTOM_HDRI_PATH: string | null = '/hdri/aarfontein_night_2k.hdr';
 
 /**
  * Pure HDRI equirectangular pixel generator producing a rich late-evening / night sky
@@ -163,8 +166,8 @@ export interface HdriLoadResult {
 }
 
 /**
- * Loads either the user's custom `.hdr` equirectangular file (via RGBELoader)
- * or falls back cleanly to the built-in procedural HDR late-evening/night sky.
+ * Loads either the user's custom `.hdr` (RGBELoader) or `.exr` (EXRLoader) equirectangular
+ * file, or falls back cleanly to the built-in procedural HDR late-evening/night sky.
  */
 export async function loadHdriEnvironment(
   renderer: THREE.WebGLRenderer,
@@ -175,7 +178,8 @@ export async function loadHdriEnvironment(
 
   if (customPath) {
     try {
-      const loader = new RGBELoader();
+      const isExr = customPath.toLowerCase().split('?')[0].endsWith('.exr');
+      const loader = isExr ? new EXRLoader() : new RGBELoader();
       const hdrTex = await loader.loadAsync(customPath);
       hdrTex.mapping = THREE.EquirectangularReflectionMapping;
       hdrTex.needsUpdate = true;

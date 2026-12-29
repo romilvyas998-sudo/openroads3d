@@ -8,8 +8,8 @@ import {
 import { BIOME_LIST } from '@/world/terrain/BiomeRegistry';
 
 describe('HDRI Night / Evening Environment Lighting', () => {
-  it('exposes a clear CUSTOM_HDRI_PATH drop-in constant defaulting to null for offline fallback', () => {
-    expect(CUSTOM_HDRI_PATH).toBeNull();
+  it('exposes CUSTOM_HDRI_PATH pointing to the bundled Aarfontein Night 2K HDR', () => {
+    expect(CUSTOM_HDRI_PATH).toBe('/hdri/aarfontein_night_2k.hdr');
   });
 
   it('generates valid HDR floating-point equirectangular pixels with bright moon highlights & dark zenith', () => {

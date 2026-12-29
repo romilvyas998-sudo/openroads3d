@@ -247,8 +247,8 @@ export class SkyAtmosphere {
     this.sceneRef.background = this.hdriBgTex;
     this.sceneRef.environment = this.hdriEnvRT.texture;
     // Let vehicles reflect the night/late-evening sky crisply at lowered exposure
-    this.sceneRef.backgroundIntensity = 0.85;
-    this.sceneRef.environmentIntensity = 1.05;
+    this.sceneRef.backgroundIntensity = 0.9;
+    this.sceneRef.environmentIntensity = 1.15;
     this.renderer.toneMappingExposure = this.exposureNight;
   }
 
