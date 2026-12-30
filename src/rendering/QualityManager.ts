@@ -96,7 +96,7 @@ export const QUALITY_PRESETS: Record<ResolvedQualityTier, QualityPreset> = {
     highResTextures: true,
     wetReflections: true,
     ambientOcclusion: true,
-    headlightBeams: false,
+    headlightBeams: true,
   },
   high: {
     id: 'high',
@@ -126,7 +126,7 @@ export const QUALITY_PRESETS: Record<ResolvedQualityTier, QualityPreset> = {
     id: 'ultra',
     label: 'ULTRA',
     targetFps: 60,
-    maxDpr: 2.0,
+    maxDpr: 2.5,
     baseRenderScale: 1.0,
     minRenderScale: 0.8,
     antialias: true,
@@ -179,6 +179,19 @@ export function detectBestQualityTier(gl?: WebGL2RenderingContext | WebGLRenderi
     gpuHint.includes('intel(r) uhd') ||
     gpuHint.includes('intel(r) hd');
 
+  const isStrongMobileGpu =
+    gpuHint.includes('adreno 7') ||
+    gpuHint.includes('adreno (tm) 7') ||
+    gpuHint.includes('adreno 8') ||
+    gpuHint.includes('adreno (tm) 8') ||
+    gpuHint.includes('adreno 65') ||
+    gpuHint.includes('adreno 66') ||
+    gpuHint.includes('adreno (tm) 65') ||
+    gpuHint.includes('adreno (tm) 66') ||
+    gpuHint.includes('mali-g7') ||
+    gpuHint.includes('immortalis') ||
+    gpuHint.includes('xclipse');
+
   const isHighGpu =
     gpuHint.includes('rtx') ||
     gpuHint.includes('gtx 16') ||
@@ -186,12 +199,14 @@ export function detectBestQualityTier(gl?: WebGL2RenderingContext | WebGLRenderi
     gpuHint.includes('rx 6') ||
     gpuHint.includes('rx 7') ||
     gpuHint.includes('radeon pro') ||
-    gpuHint.includes('apple m');
+    gpuHint.includes('apple m') ||
+    isStrongMobileGpu;
 
   if (isTouch) {
+    if (isStrongMobileGpu || (mem >= 8 && cores >= 8 && !isLowGpu)) return 'high';
+    if (mem >= 6 && cores >= 6 && !isLowGpu) return 'medium';
     if (mem <= 3 || cores <= 4 || isLowGpu) return 'low';
-    if (mem >= 8 && cores >= 8) return 'medium';
-    return 'low';
+    return 'medium';
   }
 
   if (isHighGpu) return 'high';

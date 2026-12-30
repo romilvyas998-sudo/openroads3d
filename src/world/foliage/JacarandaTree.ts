@@ -186,6 +186,7 @@ export function buildJacarandaCanopyGeometry(branchTips: THREE.Vector3[]): THREE
 export interface JacarandaMaterialSet {
   trunkMat: THREE.MeshStandardMaterial;
   leavesMat: THREE.MeshStandardMaterial;
+  blossomMat: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -198,6 +199,7 @@ export function createJacarandaMaterials(
 
   let barkTex: THREE.Texture | null = null;
   let leafTex: THREE.Texture | null = null;
+  let blossomTex: THREE.Texture | null = null;
 
   const trunkMat = new THREE.MeshStandardMaterial({
     color: 0x6f5a49,
@@ -213,26 +215,40 @@ export function createJacarandaMaterials(
     side: THREE.DoubleSide,
   });
 
-  // Gentle GPU wind rustle on the feathery Jacaranda frond canopy
-  leavesMat.onBeforeCompile = (shader) => {
-    shader.uniforms.uWindTime = windUniforms.uTime;
-    shader.uniforms.uWindStrength = windUniforms.uWindStrength;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uWindTime;
-        uniform float uWindStrength;`,
-      )
-      .replace(
-        '#include <begin_vertex>',
-        `#include <begin_vertex>
-        float hMask = clamp((transformed.y - 4.0) * 0.22, 0.0, 1.0);
-        float sway = sin(uWindTime * 1.45 + transformed.x * 0.8 + transformed.z * 0.7) * 0.16 * uWindStrength * hMask;
-        transformed.x += sway;
-        transformed.z += sway * 0.65;`,
-      );
+  // Iconic lavender-violet blooming Jacaranda canopy variant (mapped to the same real fern atlas!)
+  const blossomMat = new THREE.MeshStandardMaterial({
+    color: 0xa67eff,
+    emissive: 0x261442,
+    emissiveIntensity: 0.2,
+    roughness: 0.8,
+    metalness: 0.01,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+  });
+
+  const applyWindSway = (mat: THREE.MeshStandardMaterial) => {
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = windUniforms.uTime;
+      shader.uniforms.uWindStrength = windUniforms.uWindStrength;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uWindTime;
+          uniform float uWindStrength;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float hMask = clamp((transformed.y - 4.0) * 0.22, 0.0, 1.0);
+          float sway = sin(uWindTime * 1.45 + transformed.x * 0.8 + transformed.z * 0.7) * 0.16 * uWindStrength * hMask;
+          transformed.x += sway;
+          transformed.z += sway * 0.65;`,
+        );
+    };
   };
+  applyWindSway(leavesMat);
+  applyWindSway(blossomMat);
 
   if (texLoader) {
     texLoader.load(JACARANDA_BARK_URL, (tex) => {
@@ -255,6 +271,38 @@ export function createJacarandaMaterials(
       leavesMat.color.setHex(0xffffff);
       leavesMat.map = tex;
       leavesMat.needsUpdate = true;
+
+      // Convert scanned frond luminance + alpha into luminous purple-lavender Jacaranda blossoms!
+      if (typeof document !== 'undefined' && tex.image) {
+        const img = tex.image as HTMLImageElement;
+        const c = document.createElement('canvas');
+        c.width = img.width || 512;
+        c.height = img.height || 512;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, c.width, c.height);
+          const id = ctx.getImageData(0, 0, c.width, c.height);
+          const px = id.data;
+          for (let i = 0; i < px.length; i += 4) {
+            if (px[i + 3] < 20) continue;
+            const lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) / 255;
+            const lift = 0.65 + lum * 0.85;
+            px[i] = Math.min(255, Math.round(166 * lift)); // R (lavender)
+            px[i + 1] = Math.min(255, Math.round(122 * lift)); // G
+            px[i + 2] = Math.min(255, Math.round(248 * lift)); // B (violet)
+          }
+          ctx.putImageData(id, 0, 0);
+          const nextBlossomTex = new THREE.CanvasTexture(c);
+          nextBlossomTex.colorSpace = THREE.SRGBColorSpace;
+          nextBlossomTex.anisotropy = 4;
+          nextBlossomTex.needsUpdate = true;
+          blossomTex?.dispose();
+          blossomTex = nextBlossomTex;
+          blossomMat.color.setHex(0xffffff);
+          blossomMat.map = blossomTex;
+          blossomMat.needsUpdate = true;
+        }
+      }
       onTextureReady?.();
     });
   }
@@ -262,11 +310,14 @@ export function createJacarandaMaterials(
   return {
     trunkMat,
     leavesMat,
+    blossomMat,
     dispose: () => {
       barkTex?.dispose();
       leafTex?.dispose();
+      blossomTex?.dispose();
       trunkMat.dispose();
       leavesMat.dispose();
+      blossomMat.dispose();
     },
   };
 }

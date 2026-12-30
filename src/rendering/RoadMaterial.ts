@@ -39,10 +39,10 @@ export function createDetailedRoadMaterial(
     map: textures.asphaltMap,
     roughnessMap: textures.asphaltRoughnessMap,
     normalMap: textures.asphaltNormalMap,
-    normalScale: new THREE.Vector2(1.45, 1.45),
-    roughness: 1.0, // Let roughnessMap + world shader drive full 0.05..0.96 range
-    metalness: 0.12,
-    envMapIntensity: 1.35,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughness: 1.0, // Let roughnessMap + world shader drive full 0.06..0.96 range
+    metalness: 0.14,
+    envMapIntensity: 1.5,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -125,8 +125,8 @@ export function createDetailedRoadMaterial(
         float roadWetPatchMask(vec2 wp, float uvX, float wetness) {
           float edgeDist = abs(uvX - 0.5) * 2.0;
           float n = roadFbm(wp * 0.062) * 0.62 + roadNoise(wp * 0.19) * 0.38;
-          // Scattered natural damp patches after evening dew / light shower
-          float dryNightPatches = smoothstep(0.54, 0.72, n) * 0.82;
+          // Subtle glossy damp patches on clear evenings (never milky stickers in Day Mode!)
+          float dryNightPatches = smoothstep(0.60, 0.78, n) * 0.62;
           // Full rain puddles cover much wider area
           float rainPatches = smoothstep(0.36, 0.58, n) * wetness;
           float edgeFade = 1.0 - smoothstep(0.84, 1.0, edgeDist);
@@ -278,9 +278,10 @@ export function createDetailedRoadMaterial(
               ? sin(vRoadWorldPos.x * 14.0 + uTime * 9.0) * sin(vRoadWorldPos.z * 14.0 - uTime * 7.5) * 0.025 * uWetness
               : 0.0;
             vec3 pNorm = normalize(vec3(ripple, 1.0, ripple));
-            float fresnel = pow(1.0 - max(dot(viewDir, pNorm), 0.0), 3.4);
-            float refStrength = clamp(fresnel * (0.22 * uWetness + 0.58 * refPatch), 0.0, 0.72);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyReflectColor, refStrength);
+            float fresnel = pow(1.0 - max(dot(viewDir, pNorm), 0.0), 4.2);
+            // Restrained grazing sheen (no flat milky white blotches on daylight asphalt!)
+            float refStrength = clamp(fresnel * (0.34 * uWetness + 0.22 * refPatch), 0.0, 0.42);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, uSkyReflectColor * 0.85, refStrength);
           }
         }
         #include <dithering_fragment>

@@ -44,6 +44,8 @@ import {
   buildStreetlightPoleGeo,
   buildWindmillTowerGeo,
   createLighthouseStripeTexture,
+  createSkyscraperEmissiveTexture,
+  createSkyscraperRoughnessTexture,
   createSkyscraperWindowTexture,
 } from './foliage/BiomeLandmarks';
 import {
@@ -146,6 +148,8 @@ export class WorldStreamer {
   private readonly rockMat: THREE.MeshStandardMaterial;
   private readonly skyscraperMat: THREE.MeshStandardMaterial;
   private readonly skyscraperTex: THREE.Texture;
+  private readonly skyscraperRoughTex: THREE.Texture;
+  private readonly skyscraperEmissiveTex: THREE.Texture;
   private readonly lighthouseMat: THREE.MeshStandardMaterial;
   private readonly lighthouseTex: THREE.Texture;
   private readonly chaletWallMat: THREE.MeshStandardMaterial;
@@ -256,9 +260,9 @@ export class WorldStreamer {
     });
 
     this.railMat = new THREE.MeshStandardMaterial({
-      color: 0xb8c0ca,
-      metalness: 0.55,
-      roughness: 0.38,
+      color: 0x7b8594,
+      metalness: 0.72,
+      roughness: 0.3,
       side: THREE.DoubleSide,
     });
 
@@ -288,13 +292,17 @@ export class WorldStreamer {
     });
 
     this.skyscraperTex = createSkyscraperWindowTexture();
+    this.skyscraperRoughTex = createSkyscraperRoughnessTexture();
+    this.skyscraperEmissiveTex = createSkyscraperEmissiveTexture();
     this.skyscraperMat = new THREE.MeshStandardMaterial({
       map: this.skyscraperTex,
-      emissive: 0xffe4ad,
-      emissiveMap: this.skyscraperTex,
-      emissiveIntensity: 0.25,
-      metalness: 0.55,
-      roughness: 0.3,
+      roughnessMap: this.skyscraperRoughTex,
+      emissive: 0xffd592,
+      emissiveMap: this.skyscraperEmissiveTex,
+      emissiveIntensity: 0.0,
+      metalness: 0.74,
+      roughness: 1.0,
+      envMapIntensity: 1.65,
     });
     this.lighthouseTex = createLighthouseStripeTexture();
     this.lighthouseMat = new THREE.MeshStandardMaterial({
@@ -488,8 +496,9 @@ export class WorldStreamer {
   public setNightMode(isDark: boolean): void {
     this.isNightMode = isDark;
     this.reflectorMat.emissiveIntensity = isDark ? 2.6 : 0.35;
-    this.skyscraperMat.emissiveIntensity = isDark ? 1.25 : 0.0;
-    this.skyscraperMat.color.setHex(isDark ? 0xffffff : 0xc6d0dc);
+    this.skyscraperMat.emissiveIntensity = isDark ? 1.55 : 0.0;
+    this.skyscraperMat.color.setHex(isDark ? 0xaab4c4 : 0xffffff);
+    this.skyscraperMat.envMapIntensity = isDark ? 1.35 : 1.75;
     this.streetLampMat.emissiveIntensity = isDark ? 5.2 : 0.3;
     this.lampPoolMat.opacity = isDark ? 0.36 : 0.0;
     this.lampPoolMat.visible = isDark;
@@ -1204,24 +1213,28 @@ export class WorldStreamer {
       return tex;
     }
     const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 128;
+    c.width = 1024;
+    c.height = 256;
     const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#0d5e3a';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.strokeStyle = '#f1f5f9';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(6, 6, 500, 116);
+    const bg = ctx.createLinearGradient(0, 0, 0, 256);
+    bg.addColorStop(0, '#0c6b41');
+    bg.addColorStop(1, '#084c2d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 1024, 256);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(12, 12, 1000, 232);
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = 'bold 40px system-ui, Segoe UI, sans-serif';
-    ctx.fillText(line1, 256, 46);
-    ctx.font = 'bold 26px system-ui, Segoe UI, sans-serif';
-    ctx.fillStyle = '#e2f8ec';
-    ctx.fillText(line2, 256, 90);
+    ctx.font = 'bold 82px system-ui, Segoe UI, sans-serif';
+    ctx.fillText(line1, 512, 92);
+    ctx.font = 'bold 50px system-ui, Segoe UI, sans-serif';
+    ctx.fillStyle = '#dcfce7';
+    ctx.fillText(line2, 512, 180);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
     tex.needsUpdate = true;
     return tex;
   }
@@ -1493,20 +1506,36 @@ export class WorldStreamer {
         group.add(trunks, spires);
         instancedOut.push(trunks, spires);
       } else if (b.treeStyle === 'street' || b.treeStyle === 'broadleaf') {
-        // Real-textured multi-limb Jacaranda trees (replaces blobby spheres in Modern Urban!)
+        // Real-textured multi-limb blooming Jacaranda trees (purple blossoms alternating with lush green!)
         const trunks = new THREE.InstancedMesh(this.jacarandaTrunkGeo, this.jacarandaMats.trunkMat, matrices.length);
-        const fronds = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.leavesMat, matrices.length);
+        const greenMats = matrices.filter((_, idx) => idx % 3 === 2);
+        const blossomMats = matrices.filter((_, idx) => idx % 3 !== 2);
         for (let i = 0; i < matrices.length; i++) {
           trunks.setMatrixAt(i, matrices[i]);
-          fronds.setMatrixAt(i, matrices[i]);
         }
         trunks.instanceMatrix.needsUpdate = true;
-        fronds.instanceMatrix.needsUpdate = true;
-        fronds.castShadow = lod === 0 && this.preset.shadowMapSize >= 1024;
         this.setInstancedBoundingSphere(trunks, halfSize, chunkMidY + 4, halfSize, chunkRadius + 10);
-        this.setInstancedBoundingSphere(fronds, halfSize, chunkMidY + 7, halfSize, chunkRadius + 12);
-        group.add(trunks, fronds);
-        instancedOut.push(trunks, fronds);
+        group.add(trunks);
+        instancedOut.push(trunks);
+
+        if (blossomMats.length > 0) {
+          const blooms = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.blossomMat, blossomMats.length);
+          for (let i = 0; i < blossomMats.length; i++) blooms.setMatrixAt(i, blossomMats[i]);
+          blooms.instanceMatrix.needsUpdate = true;
+          blooms.castShadow = lod === 0 && this.preset.shadowMapSize >= 1024;
+          this.setInstancedBoundingSphere(blooms, halfSize, chunkMidY + 7, halfSize, chunkRadius + 12);
+          group.add(blooms);
+          instancedOut.push(blooms);
+        }
+        if (greenMats.length > 0) {
+          const fronds = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.leavesMat, greenMats.length);
+          for (let i = 0; i < greenMats.length; i++) fronds.setMatrixAt(i, greenMats[i]);
+          fronds.instanceMatrix.needsUpdate = true;
+          fronds.castShadow = lod === 0 && this.preset.shadowMapSize >= 1024;
+          this.setInstancedBoundingSphere(fronds, halfSize, chunkMidY + 7, halfSize, chunkRadius + 12);
+          group.add(fronds);
+          instancedOut.push(fronds);
+        }
       } else {
         const isPine = b.treeStyle === 'pine';
         const trunks = new THREE.InstancedMesh(this.trunkGeo, this.trunkMat, matrices.length);
@@ -1563,7 +1592,7 @@ export class WorldStreamer {
       );
       if (heroTrees.length > 0) {
         const trunks = new THREE.InstancedMesh(this.jacarandaTrunkGeo, this.jacarandaMats.trunkMat, heroTrees.length);
-        const fronds = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.leavesMat, heroTrees.length);
+        const fronds = new THREE.InstancedMesh(this.jacarandaCanopyGeo, this.jacarandaMats.blossomMat, heroTrees.length);
         for (let i = 0; i < heroTrees.length; i++) {
           const p = heroTrees[i];
           const sc = 0.85 + p.scale * 0.35;
@@ -2025,6 +2054,8 @@ export class WorldStreamer {
     this.rockMat.dispose();
     this.skyscraperMat.dispose();
     this.skyscraperTex.dispose();
+    this.skyscraperRoughTex.dispose();
+    this.skyscraperEmissiveTex.dispose();
     this.lighthouseMat.dispose();
     this.lighthouseTex.dispose();
     this.chaletWallMat.dispose();

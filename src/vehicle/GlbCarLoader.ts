@@ -164,10 +164,10 @@ export async function loadGlbCarModel(
     const next = m.clone();
     if (next instanceof THREE.MeshStandardMaterial) {
       const mName = next.name ?? '';
-      next.envMapIntensity = 1.45;
+      next.envMapIntensity = 1.85;
       if (GLASS_MAT_RE.test(mName)) {
-        next.envMapIntensity = 1.75;
-        next.roughness = Math.min(next.roughness, 0.08);
+        next.envMapIntensity = 2.1;
+        next.roughness = Math.min(next.roughness, 0.05);
       } else if (LIGHT_FRONT_RE.test(mName)) {
         next.emissive.setHex(0xfff4d8);
         next.emissiveIntensity = 3.2;
@@ -176,12 +176,12 @@ export async function loadGlbCarModel(
         next.emissiveIntensity = 2.6;
       } else if (paintColorOverride !== undefined && PAINT_MAT_RE.test(mName)) {
         next.color.setHex(paintColorOverride);
-        next.metalness = Math.max(next.metalness, 0.62);
-        next.roughness = Math.min(next.roughness, 0.22);
+        next.metalness = Math.max(next.metalness, 0.68);
+        next.roughness = Math.min(next.roughness, 0.16);
       }
       if (next instanceof THREE.MeshPhysicalMaterial && PAINT_MAT_RE.test(mName)) {
         next.clearcoat = 1.0;
-        next.clearcoatRoughness = 0.06;
+        next.clearcoatRoughness = 0.04;
       }
     }
     clonedMats.set(m, next);

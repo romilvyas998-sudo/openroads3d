@@ -79,8 +79,14 @@ const COMPOSITE_FRAG = /* glsl */ `
       col += bloom * 0.44;
     }
 
-    // Apply renderer ACES filmic tone mapping + sRGB gamma since sceneRT stores linear HDR
+    // Apply renderer ACES filmic tone mapping + cinematic contrast & gentle vignette grade
     col = acesToneMap(col * uExposure);
+    // Subtle rich saturation boost (+12%) & crisp shadow contrast
+    float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(vec3(luma), col, 1.12);
+    col = clamp((col - 0.5) * 1.05 + 0.5, vec3(0.0), vec3(1.0));
+    float cinemaVig = 1.0 - smoothstep(0.55, 1.05, length(vUv - vec2(0.5))) * 0.14;
+    col *= cinemaVig;
     col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
     gl_FragColor = vec4(col, 1.0);
   }

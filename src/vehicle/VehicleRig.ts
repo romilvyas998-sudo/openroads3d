@@ -57,7 +57,6 @@ export class VehicleRig {
   private beamMat!: THREE.MeshBasicMaterial;
   private beamL!: THREE.Mesh;
   private beamR!: THREE.Mesh;
-  private beamsAllowed = true;
   private roofMesh!: THREE.Mesh;
   private cabinMesh!: THREE.Mesh;
   private windshieldMesh!: THREE.Mesh;
@@ -622,8 +621,7 @@ export class VehicleRig {
     this.headlightBloomEnabled = enabled;
   }
 
-  public setWeatherFinish(wetness: number, snowCover: number, beamsAllowed: boolean): void {
-    this.beamsAllowed = beamsAllowed;
+  public setWeatherFinish(wetness: number, snowCover: number, _beamsAllowed: boolean): void {
     // Wet rain lowers clearcoat roughness for crisp specular beads; frost slightly dulls it
     this.paintMat.clearcoatRoughness = Math.max(0.03, 0.08 - wetness * 0.05 + snowCover * 0.28);
     this.paintMat.roughness = Math.max(0.14, 0.24 - wetness * 0.08 + snowCover * 0.22);
@@ -719,23 +717,20 @@ export class VehicleRig {
     }
 
     // Reactive lights (dim/broken after severe front or rear crashes!)
-    const beamIntensity = this.frontLightsBroken ? 0 : headlightsMode === 2 ? 120 : headlightsMode === 1 ? 65 : 0;
+    const beamIntensity = this.frontLightsBroken ? 0 : headlightsMode === 2 ? 175 : headlightsMode === 1 ? 105 : 0;
     this.headlightL.intensity = beamIntensity;
     this.headlightR.intensity = beamIntensity;
-    this.headlightL.distance = headlightsMode === 2 ? 140 : 95;
-    this.headlightR.distance = headlightsMode === 2 ? 140 : 95;
+    this.headlightL.distance = headlightsMode === 2 ? 155 : 110;
+    this.headlightR.distance = headlightsMode === 2 ? 155 : 110;
     this.headlightMat.emissiveIntensity = this.frontLightsBroken ? 0.05 : headlightsMode === 2 ? 3.2 : headlightsMode === 1 ? 2.1 : 0.35;
 
-    const showBeams = this.beamsAllowed && headlightsMode > 0 && !this.frontLightsBroken && !this.inCockpitView;
-    this.beamL.visible = showBeams;
-    this.beamR.visible = showBeams;
+    // Rely on crisp real SpotLights on wet asphalt (eliminate distracting oval haze cones in front of car!)
+    this.beamL.visible = false;
+    this.beamR.visible = false;
     const showHlBloom = this.headlightBloomEnabled && headlightsMode > 0 && !this.frontLightsBroken && !this.inCockpitView;
     if (this.headlightBloomL && this.headlightBloomR) {
       this.headlightBloomL.visible = showHlBloom;
       this.headlightBloomR.visible = showHlBloom;
-    }
-    if (showBeams) {
-      this.beamMat.opacity = headlightsMode === 2 ? 0.036 : 0.022;
     }
 
     this.brakeLightMat.emissiveIntensity = this.rearLightsBroken

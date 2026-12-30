@@ -89,19 +89,29 @@ export function createDetailedTerrainMaterial(): DetailedTerrainMaterialResult {
         '#include <color_fragment>',
         /* glsl */ `
         #include <color_fragment>
-        // Multi-scale world-space micro-detail breaks up triangle size at every range
+        // Multi-scale world-space micro-detail breaks up flat terrain & urban concrete slabs
         float n1 = terrainNoise(vTerrainWorldPos.xz * 0.14);
         float n2 = terrainNoise(vTerrainWorldPos.xz * 0.62);
+        float n3 = terrainNoise(vTerrainWorldPos.xz * 1.9);
         float macro = terrainNoise(vTerrainWorldPos.xz * 0.018);
-        float micro = (n1 * 0.58 + n2 * 0.42 - 0.5) * 0.19;
+        float micro = (n1 * 0.45 + n2 * 0.35 + n3 * 0.2 - 0.5) * 0.26;
+
+        // High-contrast architectural stone/concrete pavers on flat city plazas (reads crisply from chase camera!)
+        vec2 tileId = floor(vTerrainWorldPos.xz * 0.28);
+        vec2 tileUv = fract(vTerrainWorldPos.xz * 0.28);
+        float tileEdge = min(min(tileUv.x, 1.0 - tileUv.x), min(tileUv.y, 1.0 - tileUv.y));
+        float tileJoint = smoothstep(0.0, 0.055, tileEdge);
+        float tileTone = mix(0.9, 1.1, terrainHash(tileId));
+        float flatGround = 1.0 - smoothstep(0.03, 0.14, 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0));
+        float tileMod = mix(1.0, tileTone * mix(0.66, 1.0, tileJoint), flatGround * 0.78);
 
         // Horizontal sedimentary rock strata bands on steep cliffs
         float slope = 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0);
-        float strata = sin(vTerrainWorldPos.y * 0.88 + n1 * 3.2) * 0.075 * smoothstep(0.2, 0.56, slope);
+        float strata = sin(vTerrainWorldPos.y * 0.88 + n1 * 3.2) * 0.095 * smoothstep(0.2, 0.56, slope);
 
         // Analytical cavity/slope Ambient Occlusion (zero SSAO frame cost!)
-        float ao = mix(1.0, 1.0 - smoothstep(0.18, 0.68, slope) * 0.24 - (1.0 - macro) * 0.11, uAOStrength);
-        diffuseColor.rgb *= (1.0 + micro + strata) * ao;
+        float ao = mix(1.0, 1.0 - smoothstep(0.16, 0.66, slope) * 0.32 - (1.0 - macro) * 0.16, uAOStrength);
+        diffuseColor.rgb *= (1.0 + micro + strata) * ao * tileMod;
 
         // Dynamic rain wetness darkening
         diffuseColor.rgb *= mix(1.0, 0.68, uWetness * 0.85);

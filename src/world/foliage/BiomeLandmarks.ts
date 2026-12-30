@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 
 /**
- * Procedural landmark, skyscraper, lighthouse, windmill, chalet, and palm tree builders.
- * Zero external asset downloads — works 100% offline with headless Node fallback textures.
+ * High-resolution architectural glass curtain-wall skyscraper textures:
+ * - Diffuse map: anodized aluminum mullions, sky-tinted glass panes, blinds/floor depth (NO fake yellow day dots!)
+ * - Roughness map: mirror-smooth glass (reflects HDRI sky!) vs matte steel/concrete spandrels
+ * - Emissive map: warm amber / cool office interior rooms active ONLY in Night Mode
  */
 export function createSkyscraperWindowTexture(): THREE.Texture {
   if (typeof document === 'undefined') {
@@ -11,12 +13,13 @@ export function createSkyscraperWindowTexture(): THREE.Texture {
     return tex;
   }
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 512;
+  canvas.width = 512;
+  canvas.height = 1024;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#1b2738';
-  ctx.fillRect(0, 0, 256, 512);
+  // Brushed architectural concrete/anodized aluminum frame base
+  ctx.fillStyle = '#313946';
+  ctx.fillRect(0, 0, 512, 1024);
 
   let s = 54321;
   const rand = () => {
@@ -24,15 +27,111 @@ export function createSkyscraperWindowTexture(): THREE.Texture {
     return s / 4294967296;
   };
 
-  for (let y = 10; y < 502; y += 16) {
-    for (let x = 10; x < 246; x += 18) {
-      const lit = rand();
-      if (lit > 0.68) {
-        ctx.fillStyle = lit > 0.88 ? '#ffe7a8' : '#b7d5f2';
-      } else {
-        ctx.fillStyle = '#26384f';
+  const floorH = 26;
+  const colW = 32;
+  for (let y = 0; y < 1024; y += floorH) {
+    // Architectural spandrel band between floors
+    ctx.fillStyle = '#3e4756';
+    ctx.fillRect(0, y, 512, 7);
+    ctx.fillStyle = '#252c36';
+    ctx.fillRect(0, y + 7, 512, 2);
+
+    const floorTint = (rand() - 0.5) * 14;
+    for (let x = 0; x < 512; x += colW) {
+      const shade = rand();
+      const baseR = Math.round(38 + shade * 24 + floorTint * 0.5);
+      const baseG = Math.round(58 + shade * 30 + floorTint * 0.7);
+      const baseB = Math.round(82 + shade * 38 + floorTint);
+
+      // Subtle vertical sky-reflection gradient inside every window pane
+      const grad = ctx.createLinearGradient(0, y + 9, 0, y + floorH - 2);
+      grad.addColorStop(0, `rgb(${Math.min(255, baseR + 18)}, ${Math.min(255, baseG + 24)}, ${Math.min(255, baseB + 32)})`);
+      grad.addColorStop(1, `rgb(${Math.max(12, baseR - 14)}, ${Math.max(16, baseG - 14)}, ${Math.max(22, baseB - 10)})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + 3, y + 9, colW - 6, floorH - 11);
+
+      // Subtle diagonal architectural reflection glint on select glass panels
+      if (shade > 0.62) {
+        ctx.fillStyle = 'rgba(200, 224, 248, 0.10)';
+        ctx.fillRect(x + 4, y + 10, (colW - 8) * 0.48, floorH - 13);
       }
-      ctx.fillRect(x, y, 12, 9);
+
+      // Crisp vertical aluminum mullion divider
+      ctx.fillStyle = '#2d3542';
+      ctx.fillRect(x, y, 3, floorH);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Roughness map: glass panes stay glossy (low roughness ~0.10) while mullions/spandrels stay matte (~0.72). */
+export function createSkyscraperRoughnessTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([90, 90, 90, 255]), 1, 1);
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#b8b8b8'; // matte metal/concrete frame (~0.72)
+  ctx.fillRect(0, 0, 512, 1024);
+
+  const floorH = 26;
+  const colW = 32;
+  ctx.fillStyle = '#1a1a1a'; // glossy reflective glass (~0.10)
+  for (let y = 0; y < 1024; y += floorH) {
+    for (let x = 0; x < 512; x += colW) {
+      ctx.fillRect(x + 3, y + 9, colW - 6, floorH - 11);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Night-only glowing office/apartment window emissive map (completely OFF during Day Mode!). */
+export function createSkyscraperEmissiveTexture(): THREE.Texture {
+  if (typeof document === 'undefined') {
+    const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+    tex.needsUpdate = true;
+    return tex;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 1024;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, 512, 1024);
+
+  let s = 91731;
+  const rand = () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  const floorH = 26;
+  const colW = 32;
+  for (let y = 0; y < 1024; y += floorH) {
+    // Cluster lit rooms realistically by floor office suites
+    const suiteActive = rand() > 0.35;
+    for (let x = 0; x < 512; x += colW) {
+      const v = rand();
+      if ((suiteActive && v > 0.62) || v > 0.86) {
+        ctx.fillStyle = v > 0.78 ? '#ffdba0' : v > 0.68 ? '#c7e0ff' : '#ffb86b';
+        ctx.fillRect(x + 4, y + 10, colW - 8, floorH - 13);
+      }
     }
   }
 
@@ -99,12 +198,33 @@ export function buildCypressGeo(): THREE.BufferGeometry {
   return g;
 }
 
-/** Modern urban skyscraper tower unit (scaled per instance!). */
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+/** Stepped architectural skyscraper tower silhouette with recessed crown & penthouse. */
 export function buildSkyscraperGeo(): THREE.BufferGeometry {
-  const g = new THREE.BoxGeometry(1, 1, 1);
-  g.translate(0, 0.5, 0);
-  g.computeBoundingSphere();
-  return g;
+  const base = new THREE.BoxGeometry(1.0, 0.78, 1.0);
+  base.translate(0, 0.39, 0);
+  const mid = new THREE.BoxGeometry(0.84, 0.16, 0.84);
+  mid.translate(0, 0.86, 0);
+  const crown = new THREE.BoxGeometry(0.54, 0.06, 0.54);
+  crown.translate(0, 0.97, 0);
+  const bN = base.toNonIndexed();
+  const mN = mid.toNonIndexed();
+  const cN = crown.toNonIndexed();
+  base.dispose();
+  mid.dispose();
+  crown.dispose();
+  const merged = mergeGeometries([bN, mN, cN], false);
+  bN.dispose();
+  mN.dispose();
+  cN.dispose();
+  if (!merged) {
+    const fallback = new THREE.BoxGeometry(1, 1, 1);
+    fallback.translate(0, 0.5, 0);
+    return fallback;
+  }
+  merged.computeBoundingSphere();
+  return merged;
 }
 
 /** Alpine timber mountain chalet base. */

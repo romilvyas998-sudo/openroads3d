@@ -153,8 +153,8 @@ export class SkyAtmosphere {
   public readonly horizonColor = new THREE.Color(0x1d2840);
   public hdriMode = true;
   public hdriSource: 'custom' | 'procedural' | 'none' = 'none';
-  public readonly exposureNight = 0.72;
-  public readonly exposureDay = 1.02;
+  public readonly exposureNight = 0.78;
+  public readonly exposureDay = 0.90;
 
   private readonly uniforms: Record<string, THREE.IUniform>;
   private readonly skyScene = new THREE.Scene();
@@ -349,15 +349,16 @@ export class SkyAtmosphere {
       const wantDay = isDaytimeHours(timeOfDayHours);
       if (wantDay && this.dayHdriBgTex && this.dayHdriEnvRT) {
         this.applyHdriSlot('day');
-        this.sunDir.set(0.55, 0.58, 0.6).normalize();
-        this.sunLight.color.setHex(0xfff1d4);
-        this.sunLight.intensity = weather === 'rain' ? 1.15 : weather === 'fog' ? 1.05 : weather === 'overcast' ? 1.35 : 2.35;
-        this.hemiLight.color.setHex(0xd6e6f8);
-        this.hemiLight.groundColor.setHex(0x52574d);
-        this.hemiLight.intensity = weather === 'snow' ? 1.05 : 0.88;
+        // Low golden-hour key sunlight for crisp directional shadows & dramatic depth contrast!
+        this.sunDir.set(0.62, 0.36, 0.7).normalize();
+        this.sunLight.color.setHex(0xffe8be);
+        this.sunLight.intensity = weather === 'rain' ? 1.25 : weather === 'fog' ? 1.15 : weather === 'overcast' ? 1.45 : 3.15;
+        this.hemiLight.color.setHex(0xaec8ea);
+        this.hemiLight.groundColor.setHex(0x3a3730);
+        this.hemiLight.intensity = weather === 'snow' ? 0.78 : 0.54;
 
-        let fogColorHex = 0xcad6e2;
-        let fogDensity = 0.00048;
+        let fogColorHex = 0xd4cfc7;
+        let fogDensity = 0.00042;
         let exposure = this.exposureDay;
         if (weather === 'overcast') {
           fogColorHex = 0xb6c0cb;
